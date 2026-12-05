@@ -20,7 +20,7 @@ data class ChangelogVersion(
 const val CHANGELOG_ASSET = "CHANGELOG.md"
 const val CHANGELOG_ZH_ASSET = "CHANGELOG_zh.md"
 
-private val VERSION_REGEX = Regex("^##\\s+v?([0-9][0-9A-Za-z.\\-_]*)\\s*(?:[（(]\\s*([^）)]*?)\\s*[）)])?\\s*$")
+private val VERSION_REGEX = Regex("^##\\s+v?([0-9][0-9A-Za-z.\\-_]*(?:\\s*/\\s*v?[0-9][0-9A-Za-z.\\-_]*)?)\\s*(?:[（(]\\s*([^）)]*?)\\s*[）)])?\\s*$")
 private val SECTION_REGEX = Regex("^###+\\s+(.+?)\\s*$")
 private val ITEM_REGEX = Regex("^[-*]\\s+(.+?)\\s*$")
 private val RULE_REGEX = Regex("^([-_*]\\s*){3,}$")
@@ -58,9 +58,8 @@ fun parseChangelog(markdown: String): List<ChangelogVersion> {
     var inComment = false
 
     fun flushSection() {
-        val title = sectionTitle ?: return
         if (items.isEmpty()) return
-        sections += ChangelogSection(title = title, items = items.toList())
+        sections += ChangelogSection(title = sectionTitle.orEmpty(), items = items.toList())
         items = mutableListOf()
     }
 
@@ -109,7 +108,7 @@ fun parseChangelog(markdown: String): List<ChangelogVersion> {
         val versionMatch = VERSION_REGEX.find(line)
         if (versionMatch != null) {
             flushVersion()
-            version = versionMatch.groupValues[1]
+            version = versionMatch.groupValues[1].trim()
             date = versionMatch.groupValues.getOrNull(2).orEmpty().trim()
             return@forEach
         }
@@ -141,8 +140,8 @@ fun parseChangelog(markdown: String): List<ChangelogVersion> {
 }
 
 /** 读 assets 里打包的 CHANGELOG.md（支持根据系统/应用语言加载对应语言的更新日志） */
-fun Context.readChangelogText(): String = runCatching {
-    val locale = runCatching { resources.configuration.locales[0] }.getOrNull() ?: java.util.Locale.getDefault()
+fun Context.readChangelogText(preferredLocale: Locale? = null): String = runCatching {
+    val locale = preferredLocale ?: runCatching { resources.configuration.locales[0] }.getOrNull() ?: Locale.getDefault()
     val lang = locale.language.lowercase()
     val candidates = if (lang.startsWith("zh")) {
         listOf(CHANGELOG_ZH_ASSET, CHANGELOG_ASSET)
@@ -157,4 +156,4 @@ fun Context.readChangelogText(): String = runCatching {
 }.getOrDefault("")
 
 /** 读并解析 assets 里的 CHANGELOG.md */
-fun Context.readChangelog(): List<ChangelogVersion> = parseChangelog(readChangelogText())
+fun Context.readChangelog(preferredLocale: Locale? = null): List<ChangelogVersion> = parseChangelog(readChangelogText(preferredLocale))

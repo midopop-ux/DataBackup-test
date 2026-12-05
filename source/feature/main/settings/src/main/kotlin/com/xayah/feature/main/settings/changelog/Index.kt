@@ -10,11 +10,13 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xayah.core.common.util.BuildConfigUtil
 import com.xayah.core.ui.component.BodyMediumText
 import com.xayah.core.ui.component.InnerBottomSpacer
@@ -25,7 +27,9 @@ import com.xayah.core.ui.theme.ThemedColorSchemeKeyTokens
 import com.xayah.core.ui.theme.value
 import com.xayah.core.ui.token.SizeTokens
 import com.xayah.core.util.ChangelogVersion
+import com.xayah.core.util.LanguageUtil
 import com.xayah.core.util.readChangelog
+import com.xayah.core.util.readMappedLanguage
 import com.xayah.feature.main.settings.R
 import com.xayah.feature.main.settings.SettingsScaffold
 
@@ -41,8 +45,9 @@ import com.xayah.feature.main.settings.SettingsScaffold
 fun PageChangelog() {
     val context = LocalContext.current
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
-    // 静态文本、解析一次即可（当前 CHANGELOG 约 300 行，开销可忽略）
-    val versions = remember { context.readChangelog() }
+    val locale by context.readMappedLanguage().collectAsStateWithLifecycle(initialValue = LanguageUtil.getSystemLocale(context))
+    // Parse once per locale change (CHANGELOG has ~500 lines, negligible cost)
+    val versions = remember(locale) { context.readChangelog(locale) }
     val currentVersion = BuildConfigUtil.VERSION_NAME
     val currentLabel = stringResource(id = R.string.changelog_current)
 
@@ -66,11 +71,13 @@ fun PageChangelog() {
                 versions.forEach { version ->
                     Section(title = version.title(isCurrent = version.version == currentVersion, currentLabel = currentLabel)) {
                         version.sections.forEach { section ->
-                            LabelMediumText(
-                                text = section.title,
-                                color = ThemedColorSchemeKeyTokens.Primary.value,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            if (section.title.isNotEmpty()) {
+                                LabelMediumText(
+                                    text = section.title,
+                                    color = ThemedColorSchemeKeyTokens.Primary.value,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                             section.items.forEach { item -> ChangelogItem(item = item) }
                         }
                     }
@@ -104,7 +111,7 @@ private fun ChangelogVersion.title(isCurrent: Boolean, currentLabel: String): St
 @Composable
 private fun ChangelogItem(item: String) {
     val clean = item.replace("**", "").replace("`", "")
-    val delimiter = if (clean.contains("：")) "：" else if (clean.contains(": ")) ": " else if (clean.contains(":")) ":" else ""
+    val delimiter = if (clean.contains("：")) "：" else if (clean.contains(": ")) ": " else ""
     val head = if (delimiter.isNotEmpty()) clean.substringBefore(delimiter).trim() else ""
     val rest = if (delimiter.isNotEmpty()) clean.substringAfter(delimiter).trim() else ""
     val hasHead = head.isNotEmpty() && rest.isNotEmpty() && head.length <= HEAD_MAX_LENGTH
@@ -126,4 +133,4 @@ private fun ChangelogItem(item: String) {
 }
 
 /** 超过该长度的"标题"多半其实是正文，不做加粗拆分 */
-private const val HEAD_MAX_LENGTH = 40
+private const val HEAD_MAX_LENGTH = 60
