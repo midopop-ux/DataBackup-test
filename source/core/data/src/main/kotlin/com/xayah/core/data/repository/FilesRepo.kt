@@ -248,6 +248,26 @@ class FilesRepo @Inject constructor(
         }
     }
 
+    private suspend fun upsertScannedFiles(
+        scanned: Map<String, MediaEntity>,
+        entitiesToUpsert: MutableList<MediaEntity>,
+    ) {
+        scanned.values.forEach { m ->
+            val existing = filesDao.query(
+                m.indexInfo.opType, m.preserveId, m.name,
+                m.indexInfo.compressionType, m.indexInfo.cloud, m.indexInfo.backupDir
+            )
+            if (existing != null) {
+                m.id = existing.id
+                m.extraInfo.activated = existing.extraInfo.activated
+            }
+            entitiesToUpsert.add(m)
+        }
+        if (entitiesToUpsert.isNotEmpty()) {
+            filesDao.upsert(entitiesToUpsert)
+        }
+    }
+
     private suspend fun loadLocalFiles(onLoad: suspend (cur: Int, max: Int, content: String) -> Unit) {
         val path = pathUtil.getLocalBackupFilesDir()
         val paths = rootService.walkFileTree(path)
@@ -262,29 +282,22 @@ class FilesRepo @Inject constructor(
                 runCatching {
                     rootService.readJson<MediaEntity>(pathParcelable.pathString)?.let { m ->
                         m.id = 0
+                        m.indexInfo.opType = OpType.RESTORE
                         m.extraInfo.existed = true
                         m.extraInfo.activated = false
                         m.indexInfo.cloud = ""
                         m.indexInfo.backupDir = backupSaveDir
                         val key = "${m.name}_${m.preserveId}_${m.indexInfo.compressionType}_${m.indexInfo.cloud}_${m.indexInfo.backupDir}"
-                        seenKeys[key] = m
+                        val existingInScan = seenKeys[key]
+                        if (existingInScan == null || m.extraInfo.lastBackupTime >= existingInScan.extraInfo.lastBackupTime) {
+                            seenKeys[key] = m
+                        }
                     }
                 }
             }
         }
 
-        seenKeys.values.forEach { m ->
-            val existing = filesDao.query(m.indexInfo.opType, m.preserveId, m.name, m.indexInfo.compressionType, m.indexInfo.cloud, m.indexInfo.backupDir)
-            if (existing != null) {
-                m.id = existing.id
-                m.extraInfo.activated = existing.extraInfo.activated
-            }
-            entitiesToUpsert.add(m)
-        }
-
-        if (entitiesToUpsert.isNotEmpty()) {
-            filesDao.upsert(entitiesToUpsert)
-        }
+        upsertScannedFiles(seenKeys, entitiesToUpsert)
     }
 
     private suspend fun loadCloudFiles(cloud: String, onLoad: suspend (cur: Int, max: Int, content: String) -> Unit) = runCatching {
@@ -306,30 +319,23 @@ class FilesRepo @Inject constructor(
                                 val stored = rootService.readJson<MediaEntity>(path)
                                 if (stored != null) {
                                     stored.id = 0
+                                    stored.indexInfo.opType = OpType.RESTORE
                                     stored.extraInfo.existed = true
                                     stored.extraInfo.activated = false
                                     stored.indexInfo.cloud = entity.name
                                     stored.indexInfo.backupDir = remote
                                     val key = "${stored.name}_${stored.preserveId}_${stored.indexInfo.compressionType}_${stored.indexInfo.cloud}_${stored.indexInfo.backupDir}"
-                                    seenKeys[key] = stored
+                                    val existingInScan = seenKeys[key]
+                                    if (existingInScan == null || stored.extraInfo.lastBackupTime >= existingInScan.extraInfo.lastBackupTime) {
+                                        seenKeys[key] = stored
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                seenKeys.values.forEach { m ->
-                    val existing = filesDao.query(m.indexInfo.opType, m.preserveId, m.name, m.indexInfo.compressionType, m.indexInfo.cloud, m.indexInfo.backupDir)
-                    if (existing != null) {
-                        m.id = existing.id
-                        m.extraInfo.activated = existing.extraInfo.activated
-                    }
-                    entitiesToUpsert.add(m)
-                }
-
-                if (entitiesToUpsert.isNotEmpty()) {
-                    filesDao.upsert(entitiesToUpsert)
-                }
+                upsertScannedFiles(seenKeys, entitiesToUpsert)
             }
         }
     }.withLog()

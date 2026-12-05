@@ -657,11 +657,42 @@ class AppsRepo @Inject constructor(
         return null
     }
 
+    private suspend fun resolveScannedApps(
+        scanned: Map<String, Pair<PackageEntity, String?>>,
+        entitiesToUpsert: MutableList<PackageEntity>,
+        idsToDelete: MutableList<Long>,
+    ) {
+        scanned.values.forEach { (p, dirName) ->
+            val existing = appsDao.query(
+                p.packageName, p.indexInfo.opType, p.userId, p.preserveId,
+                p.indexInfo.compressionType, p.indexInfo.cloud, p.indexInfo.backupDir
+            )
+            if (existing != null) {
+                p.id = existing.id
+                p.extraInfo.activated = existing.extraInfo.activated
+            }
+            if (dirName != null && dirName != p.packageName) {
+                val polluted = appsDao.query(
+                    dirName, OpType.RESTORE, p.userId, p.preserveId,
+                    p.indexInfo.compressionType, p.indexInfo.cloud, p.indexInfo.backupDir
+                )
+                if (polluted != null) {
+                    if (existing == null) p.extraInfo.activated = polluted.extraInfo.activated
+                    idsToDelete.add(polluted.id)
+                }
+            }
+            entitiesToUpsert.add(p)
+        }
+        if (entitiesToUpsert.isNotEmpty()) {
+            appsDao.upsert(entitiesToUpsert)
+        }
+    }
+
     private suspend fun loadLocalApps(onLoad: suspend (cur: Int, max: Int, content: String) -> Unit) {
         val path = pathUtil.getLocalBackupAppsDir()
         val paths = rootService.walkFileTree(path)
         val backupSaveDir = context.localBackupSaveDir()
-        val seenKeys = mutableMapOf<String, PackageEntity>()
+        val seenKeys = mutableMapOf<String, Pair<PackageEntity, String?>>()
         val entitiesToUpsert = mutableListOf<PackageEntity>()
         val idsToDelete = mutableListOf<Long>()
 
@@ -674,6 +705,7 @@ class AppsRepo @Inject constructor(
                     val dirName = pathParcelable.pathList.getOrNull(pathParcelable.pathList.size - 3)
                     rootService.readJson<PackageEntity>(pathParcelable.pathString)?.let { p ->
                         p.id = 0
+                        p.indexInfo.opType = OpType.RESTORE
                         p.extraInfo.activated = false
                         p.indexInfo.cloud = ""
                         p.indexInfo.backupDir = backupSaveDir
@@ -689,30 +721,16 @@ class AppsRepo @Inject constructor(
                         }
                         // 去重口径：同一包名 + userId + preserveId + compressionType + cloud + backupDir
                         val key = "${p.packageName}_${p.userId}_${p.preserveId}_${p.indexInfo.compressionType}_${p.indexInfo.cloud}_${p.indexInfo.backupDir}"
-                        val existingInScan = seenKeys[key]
+                        val existingInScan = seenKeys[key]?.first
                         if (existingInScan == null || p.extraInfo.lastBackupTime >= existingInScan.extraInfo.lastBackupTime) {
-                            seenKeys[key] = p
+                            seenKeys[key] = p to dirName
                         }
                     }
                 }
             }
         }
 
-        seenKeys.values.forEach { p ->
-            val existing = appsDao.query(
-                p.packageName, p.indexInfo.opType, p.userId, p.preserveId,
-                p.indexInfo.compressionType, p.indexInfo.cloud, p.indexInfo.backupDir
-            )
-            if (existing != null) {
-                p.id = existing.id
-                p.extraInfo.activated = existing.extraInfo.activated
-            }
-            entitiesToUpsert.add(p)
-        }
-
-        if (entitiesToUpsert.isNotEmpty()) {
-            appsDao.upsert(entitiesToUpsert)
-        }
+        resolveScannedApps(seenKeys, entitiesToUpsert, idsToDelete)
 
         rootService.clearEmptyDirectoriesRecursively(path)
         appsDao.queryPackages(OpType.RESTORE, "", backupSaveDir).forEach {
@@ -722,8 +740,8 @@ class AppsRepo @Inject constructor(
                 idsToDelete.add(it.id)
             }
         }
-        if (idsToDelete.isNotEmpty()) {
-            appsDao.deleteByIds(idsToDelete)
+        idsToDelete.distinct().chunked(500).forEach { chunk ->
+            appsDao.deleteByIds(chunk)
         }
     }
 
@@ -734,7 +752,7 @@ class AppsRepo @Inject constructor(
             if (client.exists(path)) {
                 val paths = client.walkFileTree(path)
                 val tmpDir = pathUtil.getCloudTmpDir()
-                val seenKeys = mutableMapOf<String, PackageEntity>()
+                val seenKeys = mutableMapOf<String, Pair<PackageEntity, String?>>()
                 val entitiesToUpsert = mutableListOf<PackageEntity>()
                 val idsToDelete = mutableListOf<Long>()
 
@@ -748,6 +766,7 @@ class AppsRepo @Inject constructor(
                                 val p = rootService.readJson<PackageEntity>(dlPath)
                                 if (p != null) {
                                     p.id = 0
+                                    p.indexInfo.opType = OpType.RESTORE
                                     p.extraInfo.activated = false
                                     p.indexInfo.cloud = entity.name
                                     p.indexInfo.backupDir = remote
@@ -760,9 +779,9 @@ class AppsRepo @Inject constructor(
                                         p.indexInfo.userId = uId
                                     }
                                     val key = "${p.packageName}_${p.userId}_${p.preserveId}_${p.indexInfo.compressionType}_${p.indexInfo.cloud}_${p.indexInfo.backupDir}"
-                                    val existingInScan = seenKeys[key]
+                                    val existingInScan = seenKeys[key]?.first
                                     if (existingInScan == null || p.extraInfo.lastBackupTime >= existingInScan.extraInfo.lastBackupTime) {
-                                        seenKeys[key] = p
+                                        seenKeys[key] = p to dirName
                                     }
                                 }
                             }
@@ -770,21 +789,7 @@ class AppsRepo @Inject constructor(
                     }
                 }
 
-                seenKeys.values.forEach { p ->
-                    val existing = appsDao.query(
-                        p.packageName, p.indexInfo.opType, p.userId, p.preserveId,
-                        p.indexInfo.compressionType, p.indexInfo.cloud, p.indexInfo.backupDir
-                    )
-                    if (existing != null) {
-                        p.id = existing.id
-                        p.extraInfo.activated = existing.extraInfo.activated
-                    }
-                    entitiesToUpsert.add(p)
-                }
-
-                if (entitiesToUpsert.isNotEmpty()) {
-                    appsDao.upsert(entitiesToUpsert)
-                }
+                resolveScannedApps(seenKeys, entitiesToUpsert, idsToDelete)
 
                 // 与本地扫描（loadLocalApps）保持一致：清掉扫描后残留的空目录，
                 // 例如删除备份后剩下的空应用文件夹。只清空的，有内容的不动。
@@ -798,8 +803,8 @@ class AppsRepo @Inject constructor(
                         idsToDelete.add(it.id)
                     }
                 }
-                if (idsToDelete.isNotEmpty()) {
-                    appsDao.deleteByIds(idsToDelete)
+                idsToDelete.distinct().chunked(500).forEach { chunk ->
+                    appsDao.deleteByIds(chunk)
                 }
             }
         }
