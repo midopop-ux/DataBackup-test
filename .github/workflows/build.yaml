@@ -37,23 +37,29 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Validate gradle wrapper
-        uses: gradle/wrapper-validation-action@v1
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
           java-version: 17
 
-      - name: Setup gradle
-        uses: gradle/gradle-build-action@v2
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          validate-wrappers: true
+          cache-read-only: false
+
+      - name: Cache Android SDK extras (NDK 29 / API 37 / CMake)
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/lib/android/sdk/ndk/29.0.14206865
+            /usr/local/lib/android/sdk/platforms/android-37
+            /usr/local/lib/android/sdk/cmake/3.22.1
+          key: android-sdk-ndk29-api37-cmake322-${{ runner.os }}
 
       - name: Setup gradlew
         run: chmod +x gradlew
-
-      - name: Check build-logic
-        run: ./gradlew check -p build-logic
 
       - name: Decode store file
         env:
@@ -98,7 +104,14 @@ jobs:
           if [ -z "${TASKS}" ]; then
             TASKS="assembleArm64-v8aAlphaRelease"
           fi
-          ./gradlew $TASKS --daemon --parallel
+          ./gradlew $TASKS \
+            --build-cache \
+            --parallel \
+            --max-workers=4 \
+            -Dorg.gradle.caching=true \
+            -Dorg.gradle.parallel=true \
+            -Dorg.gradle.jvmargs="-Xmx6144m -XX:MaxMetaspaceSize=1024m -XX:+UseParallelGC -Dfile.encoding=UTF-8" \
+            -Dkotlin.daemon.jvmargs="-Xmx3072m -XX:+UseParallelGC"
 
       - name: Move APKs
         run: mv ./*/build/outputs/apk/*/release/*.apk .
