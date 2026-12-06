@@ -30,12 +30,6 @@ private fun Project.configureCommon() {
             }
         }
 
-        lint {
-            abortOnError = false
-            checkReleaseBuilds = false
-            disable += "MissingTranslation"
-        }
-
         buildTypes {
             release {
                 isMinifyEnabled = true

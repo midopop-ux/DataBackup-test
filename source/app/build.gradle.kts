@@ -45,8 +45,6 @@ android {
     }
 
     lint {
-        abortOnError = false
-        checkReleaseBuilds = false
         disable += "MissingTranslation"
     }
 

@@ -241,7 +241,7 @@ fun PageRestoreSettings() {
                 Selectable(
                     enabled = fixing.not(),
                     title = stringResource(id = R.string.fix_ownership_run),
-                    desc = stringResource(id = R.string.fix_ownership_run_desc),
+                    value = stringResource(id = R.string.fix_ownership_run_desc),
                     current = if (fixing) {
                         context.getString(R.string.fix_ownership_running)
                     } else {
