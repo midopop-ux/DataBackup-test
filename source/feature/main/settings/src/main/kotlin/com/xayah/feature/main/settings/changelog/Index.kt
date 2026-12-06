@@ -11,6 +11,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -27,11 +28,13 @@ import com.xayah.core.ui.theme.ThemedColorSchemeKeyTokens
 import com.xayah.core.ui.theme.value
 import com.xayah.core.ui.token.SizeTokens
 import com.xayah.core.util.ChangelogVersion
-import com.xayah.core.util.LanguageUtil
 import com.xayah.core.util.readChangelog
 import com.xayah.core.util.readMappedLanguage
 import com.xayah.feature.main.settings.R
 import com.xayah.feature.main.settings.SettingsScaffold
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 /**
  * 更新日志：当前版本 + 历史版本。
@@ -45,9 +48,14 @@ import com.xayah.feature.main.settings.SettingsScaffold
 fun PageChangelog() {
     val context = LocalContext.current
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
-    val locale by context.readMappedLanguage().collectAsStateWithLifecycle(initialValue = LanguageUtil.getSystemLocale(context))
-    // Parse once per locale change (CHANGELOG has ~500 lines, negligible cost)
-    val versions = remember(locale) { context.readChangelog(locale) }
+    val initialLocale = remember(context) {
+        runCatching { context.resources.configuration.locales[0] }.getOrNull() ?: Locale.getDefault()
+    }
+    val locale by context.readMappedLanguage().collectAsStateWithLifecycle(initialValue = initialLocale)
+    val versionsState by produceState<List<ChangelogVersion>?>(initialValue = null, key1 = locale) {
+        value = withContext(Dispatchers.IO) { context.readChangelog(locale) }
+    }
+    val versions = versionsState
     val currentVersion = BuildConfigUtil.VERSION_NAME
     val currentLabel = stringResource(id = R.string.changelog_current)
 
@@ -61,13 +69,13 @@ fun PageChangelog() {
                 .fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(SizeTokens.Level24)
         ) {
-            if (versions.isEmpty()) {
+            if (versions != null && versions.isEmpty()) {
                 BodyMediumText(
                     modifier = Modifier.paddingHorizontal(SizeTokens.Level16),
                     text = stringResource(id = R.string.changelog_empty),
                     color = ThemedColorSchemeKeyTokens.OnSurfaceVariant.value,
                 )
-            } else {
+            } else if (!versions.isNullOrEmpty()) {
                 versions.forEach { version ->
                     Section(title = version.title(isCurrent = version.version == currentVersion, currentLabel = currentLabel)) {
                         version.sections.forEach { section ->
@@ -110,11 +118,21 @@ private fun ChangelogVersion.title(isCurrent: Boolean, currentLabel: String): St
  */
 @Composable
 private fun ChangelogItem(item: String) {
+    val boldMatch = BOLD_HEAD_REGEX.find(item.trim())
     val clean = item.replace("**", "").replace("`", "")
-    val delimiter = if (clean.contains("：")) "：" else if (clean.contains(": ")) ": " else ""
-    val head = if (delimiter.isNotEmpty()) clean.substringBefore(delimiter).trim() else ""
-    val rest = if (delimiter.isNotEmpty()) clean.substringAfter(delimiter).trim() else ""
-    val hasHead = head.isNotEmpty() && rest.isNotEmpty() && head.length <= HEAD_MAX_LENGTH
+    val head: String
+    val rest: String
+    val hasHead: Boolean
+    if (boldMatch != null) {
+        head = boldMatch.groupValues[1].replace("**", "").replace("`", "").trim()
+        rest = boldMatch.groupValues[2].replace("**", "").replace("`", "").trim()
+        hasHead = head.isNotEmpty() && rest.isNotEmpty()
+    } else {
+        val delimiter = if (clean.contains("：")) "：" else if (clean.contains(": ")) ": " else ""
+        head = if (delimiter.isNotEmpty()) clean.substringBefore(delimiter).trim() else ""
+        rest = if (delimiter.isNotEmpty()) clean.substringAfter(delimiter).trim() else ""
+        hasHead = head.isNotEmpty() && rest.isNotEmpty() && head.length <= HEAD_MAX_LENGTH
+    }
 
     Column(modifier = Modifier.paddingHorizontal(SizeTokens.Level16), verticalArrangement = Arrangement.spacedBy(SizeTokens.Level4)) {
         if (hasHead) {
@@ -132,5 +150,7 @@ private fun ChangelogItem(item: String) {
     }
 }
 
-/** 超过该长度的"标题"多半其实是正文，不做加粗拆分 */
+private val BOLD_HEAD_REGEX = Regex("^\\*\\*(.+?)\\*\\*\\s*[：:]\\s*(.+)$")
+
+/** Threshold for splitting unbolded `Head: body` lines so prose sentences are not bolded */
 private const val HEAD_MAX_LENGTH = 60
