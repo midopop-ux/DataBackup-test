@@ -501,15 +501,19 @@ class AppsRepo @Inject constructor(
             val userHandle = rootService.getUserHandle(userId)
             val apps = appsDao.queryPkgEntitiesByUserId(OpType.BACKUP, userId)
             val updateList = mutableListOf<PackageUpdateEntity>()
+            val idsToDelete = mutableListOf<Long>()
 
             apps.forEachIndexed { index, pkg ->
                 onUpdate(index, apps.size, pkg.packageName)
-                val updateEntity = updateApp(pm, pkg, userId, userHandle, queryStats = false, queryKeystore = false)
+                val updateEntity = updateApp(pm, pkg, userId, userHandle, queryStats = false, queryKeystore = false, idsToDelete = idsToDelete)
                 if (updateEntity != null) {
                     updateList.add(updateEntity)
                 }
             }
             appsDao.update(updateList)
+            idsToDelete.distinct().chunked(500).forEach { chunk ->
+                appsDao.deleteByIds(chunk)
+            }
         }
     }
 
@@ -517,17 +521,21 @@ class AppsRepo @Inject constructor(
         val pm = context.packageManager
         val apps = appsDao.queryFirstUpdatedApps(opType = OpType.BACKUP, firstUpdated = false)
         val updateList = mutableListOf<PackageUpdateEntity>()
+        val idsToDelete = mutableListOf<Long>()
         BaseUtil.mkdirs(context.iconDir())
         apps.forEachIndexed { index, pkg ->
             onUpdate(index, apps.size, pkg.packageName)
             val userId = pkg.userId
             val userHandle = rootService.getUserHandle(userId)
-            val updateEntity = updateApp(pm, pkg, userId, userHandle, queryStats = false, queryKeystore = false)
+            val updateEntity = updateApp(pm, pkg, userId, userHandle, queryStats = false, queryKeystore = false, idsToDelete = idsToDelete)
             if (updateEntity != null) {
                 updateList.add(updateEntity)
             }
         }
         appsDao.update(updateList)
+        idsToDelete.distinct().chunked(500).forEach { chunk ->
+            appsDao.deleteByIds(chunk)
+        }
     }
 
     suspend fun updateApp(pkg: PackageEntity, userId: Int, queryStats: Boolean = true) {
@@ -539,7 +547,15 @@ class AppsRepo @Inject constructor(
         }
     }
 
-    private suspend fun updateApp(pm: PackageManager, pkg: PackageEntity, userId: Int, userHandle: UserHandle?, queryStats: Boolean = true, queryKeystore: Boolean = true): PackageUpdateEntity? {
+    private suspend fun updateApp(
+        pm: PackageManager,
+        pkg: PackageEntity,
+        userId: Int,
+        userHandle: UserHandle?,
+        queryStats: Boolean = true,
+        queryKeystore: Boolean = true,
+        idsToDelete: MutableList<Long>? = null,
+    ): PackageUpdateEntity? {
         val info = rootService.getPackageInfoAsUser(pkg.packageName, PackageManager.GET_PERMISSIONS, userId)
         val updateEntity = PackageUpdateEntity(pkg.id, pkg.packageInfo, pkg.extraInfo, pkg.storageStats)
         if (info != null) {
@@ -593,7 +609,11 @@ class AppsRepo @Inject constructor(
             }
             return updateEntity
         } else {
-            appsDao.delete(updateEntity.id)
+            if (idsToDelete != null) {
+                idsToDelete.add(updateEntity.id)
+            } else {
+                appsDao.delete(updateEntity.id)
+            }
             return null
         }
     }
@@ -664,11 +684,14 @@ class AppsRepo @Inject constructor(
         return null
     }
 
+    private fun PackageDataStats.totalBytes(): Long =
+        apkBytes + userBytes + userDeBytes + dataBytes + obbBytes + mediaBytes
+
     private suspend fun resolveScannedApps(
         scanned: Map<String, Pair<PackageEntity, String?>>,
         entitiesToUpsert: MutableList<PackageEntity>,
-        idsToDelete: MutableList<Long>,
     ) {
+        val pollutedIds = mutableListOf<Long>()
         scanned.values.forEach { (p, dirName) ->
             val existing = appsDao.query(
                 p.packageName, p.indexInfo.opType, p.userId, p.preserveId,
@@ -677,6 +700,10 @@ class AppsRepo @Inject constructor(
             if (existing != null) {
                 p.id = existing.id
                 p.extraInfo.activated = existing.extraInfo.activated
+                p.extraInfo.blocked = existing.extraInfo.blocked
+                if (p.displayStats.totalBytes() == 0L && existing.displayStats.totalBytes() > 0L) {
+                    p.displayStats = existing.displayStats
+                }
             }
             if (dirName != null && dirName != p.packageName) {
                 val polluted = appsDao.query(
@@ -684,11 +711,18 @@ class AppsRepo @Inject constructor(
                     p.indexInfo.compressionType, p.indexInfo.cloud, p.indexInfo.backupDir
                 )
                 if (polluted != null) {
-                    if (existing == null) p.extraInfo.activated = polluted.extraInfo.activated
-                    idsToDelete.add(polluted.id)
+                    if (existing == null) {
+                        p.extraInfo.activated = polluted.extraInfo.activated
+                        p.extraInfo.blocked = polluted.extraInfo.blocked
+                    }
+                    pollutedIds.add(polluted.id)
                 }
             }
             entitiesToUpsert.add(p)
+        }
+        // Delete legacy polluted rows before upserting so network existence checks and UI never see duplicates
+        pollutedIds.distinct().chunked(500).forEach { chunk ->
+            appsDao.deleteByIds(chunk)
         }
         if (entitiesToUpsert.isNotEmpty()) {
             appsDao.upsert(entitiesToUpsert)
@@ -737,7 +771,7 @@ class AppsRepo @Inject constructor(
             }
         }
 
-        resolveScannedApps(seenKeys, entitiesToUpsert, idsToDelete)
+        resolveScannedApps(seenKeys, entitiesToUpsert)
 
         rootService.clearEmptyDirectoriesRecursively(path)
         appsDao.queryPackages(OpType.RESTORE, "", backupSaveDir).forEach {
@@ -796,7 +830,7 @@ class AppsRepo @Inject constructor(
                     }
                 }
 
-                resolveScannedApps(seenKeys, entitiesToUpsert, idsToDelete)
+                resolveScannedApps(seenKeys, entitiesToUpsert)
 
                 // 与本地扫描（loadLocalApps）保持一致：清掉扫描后残留的空目录，
                 // 例如删除备份后剩下的空应用文件夹。只清空的，有内容的不动。

@@ -260,6 +260,10 @@ class FilesRepo @Inject constructor(
             if (existing != null) {
                 m.id = existing.id
                 m.extraInfo.activated = existing.extraInfo.activated
+                m.extraInfo.blocked = existing.extraInfo.blocked
+                if (m.mediaInfo.displayBytes <= 0L && existing.mediaInfo.displayBytes > 0L) {
+                    m.mediaInfo.displayBytes = existing.mediaInfo.displayBytes
+                }
             }
             entitiesToUpsert.add(m)
         }
@@ -298,6 +302,18 @@ class FilesRepo @Inject constructor(
         }
 
         upsertScannedFiles(seenKeys, entitiesToUpsert)
+
+        rootService.clearEmptyDirectoriesRecursively(path)
+        val idsToDelete = mutableListOf<Long>()
+        filesDao.query(OpType.RESTORE, "", backupSaveDir).forEach {
+            val dir = "${path}/${it.archivesRelativeDir}"
+            if (rootService.exists(dir).not()) {
+                idsToDelete.add(it.id)
+            }
+        }
+        idsToDelete.distinct().chunked(500).forEach { chunk ->
+            filesDao.deleteByIds(chunk)
+        }
     }
 
     private suspend fun loadCloudFiles(cloud: String, onLoad: suspend (cur: Int, max: Int, content: String) -> Unit) = runCatching {
@@ -336,6 +352,18 @@ class FilesRepo @Inject constructor(
                 }
 
                 upsertScannedFiles(seenKeys, entitiesToUpsert)
+
+                client.clearEmptyDirectoriesRecursively(src)
+                val idsToDelete = mutableListOf<Long>()
+                filesDao.query(OpType.RESTORE, entity.name, remote).forEach {
+                    val remoteDir = "${src}/${it.archivesRelativeDir}"
+                    if (client.exists(remoteDir).not()) {
+                        idsToDelete.add(it.id)
+                    }
+                }
+                idsToDelete.distinct().chunked(500).forEach { chunk ->
+                    filesDao.deleteByIds(chunk)
+                }
             }
         }
     }.withLog()
