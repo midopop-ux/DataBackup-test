@@ -17,6 +17,7 @@ import com.xayah.core.util.ifEmptyEncodeURLWithSpace
 import com.xayah.core.util.launchOnDefault
 import com.xayah.core.util.localBackupSaveDir
 import com.xayah.core.util.navigateSingle
+import com.xayah.core.work.WorkManagerInitializer
 import com.xayah.feature.main.list.ListUiState.Loading
 import com.xayah.feature.main.list.ListUiState.Success
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -74,8 +75,28 @@ class ListViewModel @Inject constructor(
         started = SharingStarted.WhileSubscribed(5_000),
     )
 
+    /** Tracks whether this ViewModel already triggered a first-time empty-source scan. */
+    private var initialEmptyScanTriggered = false
+
     fun onResume() {
         viewModelScope.launchOnDefault {
+            // Scan once automatically only when the current source has zero DB records;
+            // skip periodic auto-refresh on resume once populated to avoid UI lag and counter flicker.
+            val currentState = uiState.value as? Success
+            if (initialEmptyScanTriggered.not() && currentState?.isUpdating != true && listDataRepo.isCurrentListEmpty()) {
+                initialEmptyScanTriggered = true
+                when (target) {
+                    Target.Apps -> when (opType) {
+                        OpType.BACKUP -> WorkManagerInitializer.fastInitializeAndUpdateApps(context)
+                        OpType.RESTORE -> WorkManagerInitializer.loadAppBackups(context, cloudName, backupDir)
+                    }
+
+                    Target.Files -> when (opType) {
+                        OpType.BACKUP -> WorkManagerInitializer.fastInitializeAndUpdateFiles(context)
+                        OpType.RESTORE -> WorkManagerInitializer.loadFileBackups(context, cloudName, backupDir)
+                    }
+                }
+            }
             // "默认全量备份"开关：进入备份页时自动 selectAll 所有应用/文件。
             // 关闭开关时此调用直接 return，不动用户已选。
             listDataRepo.autoSelectAllIfEnabled(opType = opType, target = target)
