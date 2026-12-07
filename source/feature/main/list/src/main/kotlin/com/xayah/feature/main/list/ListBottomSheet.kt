@@ -79,7 +79,6 @@ import com.xayah.core.ui.theme.ThemedColorSchemeKeyTokens
 import com.xayah.core.ui.theme.value
 import com.xayah.core.ui.token.SizeTokens
 import com.xayah.core.util.localBackupSaveDir
-import com.xayah.core.work.WorkManagerInitializer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -323,6 +322,11 @@ private fun SmartPresetPanel(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        Text(
+            text = stringResource(id = R.string.smart_preset_mode),
+            style = MaterialTheme.typography.labelMedium,
+            color = ThemedColorSchemeKeyTokens.OnSurfaceVariant.value,
+        )
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(SizeTokens.Level8),
             verticalArrangement = Arrangement.spacedBy(-SizeTokens.Level8),
@@ -506,9 +510,6 @@ internal fun AppsFilterSheet(
                     onValueChange = {
                         if (smartEnabled) return@FilterCheckBox
                         scope.launch {
-                            if (filters.showSystemApps.not()) {
-                                WorkManagerInitializer.fastInitializeAndUpdateApps(context)
-                            }
                             context.saveLoadSystemApps(filters.showSystemApps.not())
                             setFilters(filters.copy(showSystemApps = filters.showSystemApps.not()))
                         }

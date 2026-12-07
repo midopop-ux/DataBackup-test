@@ -279,23 +279,27 @@ class AppsRepo @Inject constructor(
      * 会出现「云端源 (3/3) 却只列 2 条」。备份页列表不按源，传 null 保持全库口径。
      */
     fun countApps(opType: OpType, cloud: String? = null, backupDir: String? = null): Flow<Long> = combine(
-        context.readLoadSystemApps(),
+        combine(context.readLoadSystemApps(), context.readSmartFilterPreset()) { loadSystem, preset ->
+            loadSystem || preset.needsSystemApps
+        },
         if (cloud != null && backupDir != null) appsDao.countPackagesBySourceFlow(opType, cloud, backupDir)
         else appsDao.countPackagesFlow(opType = opType, blocked = false),
         if (cloud != null && backupDir != null) appsDao.countNonSystemPackagesBySourceFlow(opType, ApplicationInfo.FLAG_SYSTEM, cloud, backupDir)
         else appsDao.countNonSystemPackagesFlow(opType = opType, blocked = false, systemFlag = ApplicationInfo.FLAG_SYSTEM),
-    ) { loadSystemApps, all, nonSystem ->
-        if (loadSystemApps) all else nonSystem
+    ) { includeSystemApps, all, nonSystem ->
+        if (includeSystemApps) all else nonSystem
     }.flowOn(defaultDispatcher)
 
     fun countSelectedApps(opType: OpType, cloud: String? = null, backupDir: String? = null): Flow<Long> = combine(
-        context.readLoadSystemApps(),
+        combine(context.readLoadSystemApps(), context.readSmartFilterPreset()) { loadSystem, preset ->
+            loadSystem || preset.needsSystemApps
+        },
         if (cloud != null && backupDir != null) appsDao.countActivatedPackagesBySourceFlow(opType, cloud, backupDir)
         else appsDao.countActivatedPackagesFlow(opType = opType, blocked = false),
         if (cloud != null && backupDir != null) appsDao.countActivatedNonSystemPackagesBySourceFlow(opType, ApplicationInfo.FLAG_SYSTEM, cloud, backupDir)
         else appsDao.countActivatedNonSystemPackagesFlow(opType = opType, blocked = false, systemFlag = ApplicationInfo.FLAG_SYSTEM),
-    ) { loadSystemApps, all, nonSystem ->
-        if (loadSystemApps) all else nonSystem
+    ) { includeSystemApps, all, nonSystem ->
+        if (includeSystemApps) all else nonSystem
     }.flowOn(defaultDispatcher)
 
     suspend fun getLoadSystemApps() = context.readLoadSystemApps().first()
@@ -476,11 +480,11 @@ class AppsRepo @Inject constructor(
     suspend fun fastInitialize(onInit: suspend (cur: Int, max: Int, content: String) -> Unit) =
         syncInstalledApps(forceRefreshAll = false, onProgress = onInit)
 
+    @Suppress("DEPRECATION")
     private fun android.content.pm.PackageInfo.extractVersionCode(): Long =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             longVersionCode
         } else {
-            @Suppress("DEPRECATION")
             versionCode.toLong()
         }
 
@@ -625,7 +629,7 @@ class AppsRepo @Inject constructor(
                                 ),
                                 storageStats = existing.storageStats,
                             )
-                            syncAppIcon(info.packageName, forceWrite = forceRefreshAll || metadataChanged)
+                            syncAppIcon(info.packageName, forceWrite = metadataChanged || existing.extraInfo.firstUpdated.not())
                             val done = progressCounter.incrementAndGet()
                             if (totalWork > 0) onProgress(done, totalWork, info.packageName)
                             updated
