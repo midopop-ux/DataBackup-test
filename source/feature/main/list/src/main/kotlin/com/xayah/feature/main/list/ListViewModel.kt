@@ -54,7 +54,7 @@ class ListViewModel @Inject constructor(
             val listData = it.castTo<ListData.Apps>()
             Success.Apps(
                 opType = opType,
-                selected = listData.selected,
+                selected = maxOf(listData.selected, listData.totalSelected),
                 isUpdating = listData.isUpdating,
                 cloudName = cloudName,
                 backupDir = backupDir,
@@ -65,7 +65,7 @@ class ListViewModel @Inject constructor(
             val listData = it.castTo<ListData.Files>()
             Success.Files(
                 opType = opType,
-                selected = listData.selected,
+                selected = maxOf(listData.selected, listData.totalSelected),
                 isUpdating = listData.isUpdating,
                 cloudName = cloudName,
                 backupDir = backupDir,

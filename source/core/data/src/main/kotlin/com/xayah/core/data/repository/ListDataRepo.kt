@@ -29,8 +29,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -49,8 +51,8 @@ class ListDataRepo @Inject constructor(
 ) {
     private lateinit var listData: Flow<ListData>
 
-    private lateinit var selected: Flow<Long>
-    private lateinit var total: Flow<Long>
+    private lateinit var dbSelected: Flow<Long>
+    private lateinit var dbTotal: Flow<Long>
     private lateinit var searchQuery: MutableStateFlow<String>
     private lateinit var showFilterSheet: MutableStateFlow<Boolean>
     private lateinit var sortIndex: MutableStateFlow<Int>
@@ -102,7 +104,7 @@ class ListDataRepo @Inject constructor(
 
     /** Returns true when the current initialized source has zero database entries. */
     suspend fun isCurrentListEmpty(): Boolean = withTimeoutOrNull(2_000) {
-        total.first() == 0L
+        dbTotal.first() == 0L
     } ?: false
     private lateinit var isUpdating: Flow<Boolean>
     private lateinit var labels: MutableStateFlow<Set<String>>
@@ -172,11 +174,10 @@ class ListDataRepo @Inject constructor(
         currentBackupDir = backupDir
         when (target) {
             Target.Apps -> {
-                // 恢复页列表按当前备份源过滤，顶部计数必须同口径；备份页列表不按源，计数保持全库。
                 val countCloud = if (opType == OpType.RESTORE) cloudName else null
                 val countDir = if (opType == OpType.RESTORE) backupDir else null
-                selected = appsRepo.countSelectedApps(opType, countCloud, countDir)
-                total = appsRepo.countApps(opType, countCloud, countDir)
+                dbSelected = appsRepo.countSelectedApps(opType, countCloud, countDir)
+                dbTotal = appsRepo.countApps(opType, countCloud, countDir)
                 searchQuery = MutableStateFlow("")
                 showFilterSheet = MutableStateFlow(false)
                 val (savedIndex, savedType) = readSortPrefs(target)
@@ -206,28 +207,33 @@ class ListDataRepo @Inject constructor(
                 userList = usersRepo.getUsers(opType)
                 userMap = usersRepo.getUsersMap(opType, cloudName, backupDir)
 
-                listData = getAppListData()
+                val baseListData = getAppListData()
                 backupLookup = when (opType) {
                     OpType.BACKUP -> appsRepo.getBackupLookup(filters)
                     OpType.RESTORE -> appsRepo.getInstalledApps(userList).map { BackupLookup(pkgUserSet = it) }
                 }
                 appList = appsRepo.getApps(
                     opType = opType,
-                    listData = listData,
+                    listData = baseListData,
                     backupLookup = backupLookup,
                     refs = labelAppRefs,
                     labels = labels,
                     cloudName = cloudName,
                     backupDir = backupDir,
                 )
+                val visibleCounts = appList
+                    .map { list -> list.count { it.selected }.toLong() to list.size.toLong() }
+                    .distinctUntilChanged()
+                listData = combine(baseListData, visibleCounts, dbSelected) { base, (visSel, visTotal), totalSel ->
+                    base.copy(selected = visSel, total = visTotal, totalSelected = totalSel)
+                }
             }
 
             Target.Files -> {
-                // 同应用侧：仅恢复页按源统计，备份页保持全库口径。
                 val countCloud = if (opType == OpType.RESTORE) cloudName else null
                 val countDir = if (opType == OpType.RESTORE) backupDir else null
-                selected = filesRepo.countSelectedFiles(opType, countCloud, countDir)
-                total = filesRepo.countFiles(opType, countCloud, countDir)
+                dbSelected = filesRepo.countSelectedFiles(opType, countCloud, countDir)
+                dbTotal = filesRepo.countFiles(opType, countCloud, countDir)
                 searchQuery = MutableStateFlow("")
                 showFilterSheet = MutableStateFlow(false)
                 val (savedIndex, savedType) = readSortPrefs(target)
@@ -242,15 +248,21 @@ class ListDataRepo @Inject constructor(
                     labelsRepo.getFileRefs(it)
                 }
 
-                listData = getFileListData()
-                fileList = filesRepo.getFiles(opType = opType, listData = listData, refs = labelFileRefs, labels = labels, cloudName = cloudName, backupDir = backupDir)
+                val baseListData = getFileListData()
+                fileList = filesRepo.getFiles(opType = opType, listData = baseListData, refs = labelFileRefs, labels = labels, cloudName = cloudName, backupDir = backupDir)
+                val visibleCounts = fileList
+                    .map { list -> list.count { it.selected }.toLong() to list.size.toLong() }
+                    .distinctUntilChanged()
+                listData = combine(baseListData, visibleCounts, dbSelected) { base, (visSel, visTotal), totalSel ->
+                    base.copy(selected = visSel, total = visTotal, totalSelected = totalSel)
+                }
             }
         }
     }
 
     private fun getAppListData(): Flow<ListData.Apps> = combine(
-        selected,
-        total,
+        flowOf(0L),
+        flowOf(0L),
         searchQuery,
         showFilterSheet,
         sortIndex,
@@ -263,16 +275,14 @@ class ListDataRepo @Inject constructor(
         userList,
         userMap,
     ) { s, t, sQuery, sFSheet, sIndex, sType, iUpdating, lIds, sDISheet, filters, uIndex, uList, uMap ->
-        // 治本：删除操作可能使 userList 缩短（如删掉双开空间下唯一的备份应用），而 userIndex
-        // 不会自动校正，越界值传到 UI 会导致 TabRow 测量时 IndexOutOfBoundsException。
-        // 在数据层出口统一钳制，保证下游永远拿到合法索引。
+        // Clamp userIndex safely so shrinking userList never causes TabRow out-of-bounds crash.
         val safeUserIndex = if (uList.isEmpty()) 0 else uIndex.coerceIn(0, uList.size - 1)
         ListData.Apps(s, t, sQuery, sFSheet, sIndex, sType, iUpdating, lIds, sDISheet, filters, safeUserIndex, uList, uMap)
     }
 
     private fun getFileListData(): Flow<ListData.Files> = combine(
-        selected,
-        total,
+        flowOf(0L),
+        flowOf(0L),
         searchQuery,
         showFilterSheet,
         sortIndex,
@@ -375,6 +385,7 @@ sealed class ListData(
     open val sortType: SortType,
     open val isUpdating: Boolean,
     open val labels: Set<String>,
+    open val totalSelected: Long = selected,
 ) {
     data class Apps(
         override val selected: Long,
@@ -390,7 +401,8 @@ sealed class ListData(
         val userIndex: Int,
         val userList: List<UserInfo>,
         val userMap: Map<Int, Long>,
-    ) : ListData(selected, total, searchQuery, showFilterSheet, sortIndex, sortType, isUpdating, labels)
+        override val totalSelected: Long = selected,
+    ) : ListData(selected, total, searchQuery, showFilterSheet, sortIndex, sortType, isUpdating, labels, totalSelected)
 
     data class Files(
         override val selected: Long,
@@ -401,5 +413,6 @@ sealed class ListData(
         override val sortType: SortType,
         override val isUpdating: Boolean,
         override val labels: Set<String>,
-    ) : ListData(selected, total, searchQuery, showFilterSheet, sortIndex, sortType, isUpdating, labels)
+        override val totalSelected: Long = selected,
+    ) : ListData(selected, total, searchQuery, showFilterSheet, sortIndex, sortType, isUpdating, labels, totalSelected)
 }
