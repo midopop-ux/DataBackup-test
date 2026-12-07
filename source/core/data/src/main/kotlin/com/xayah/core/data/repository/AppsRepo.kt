@@ -22,6 +22,7 @@ import com.xayah.core.datastore.readCloudPkgOnlyDir
 import com.xayah.core.datastore.readCustomSUFile
 import com.xayah.core.datastore.readLoadSystemApps
 import com.xayah.core.datastore.readLoadedIconMD5
+import com.xayah.core.datastore.readSmartFilterPreset
 import com.xayah.core.datastore.saveLoadedIconMD5
 import com.xayah.core.hiddenapi.castTo
 import com.xayah.core.model.App
@@ -34,9 +35,11 @@ import com.xayah.core.model.DefaultPreserveId
 import com.xayah.core.model.OpType
 import com.xayah.core.model.SettingsData
 import com.xayah.core.model.UserInfo
+import com.xayah.core.model.matchesApp
 import com.xayah.core.model.resolveBackupVersionStatus
 import com.xayah.core.model.database.LabelAppCrossRefEntity
 import com.xayah.core.model.database.preserveArchiveRelativeDir
+import com.xayah.core.model.util.AppKey
 import com.xayah.core.model.database.PackageDataStates
 import com.xayah.core.model.database.PackageDataStatesEntity
 import com.xayah.core.model.database.PackageDataStats
@@ -189,19 +192,41 @@ class AppsRepo @Inject constructor(
         val apps = appsWithNotes.first
         // 备注按「记录」匹配（含 preserveId 与存储位置）：每个备份版本各写各的
         val noteMap = appsWithNotes.second.associateBy({ it.noteKey }, { it.note })
+        val needsLabelMap = (data.filters.smartPreset.enabled && data.filters.smartPreset.labels.isNotEmpty()) || lLabels.isNotEmpty()
+        val appLabelsByKey: Map<AppKey, Set<String>> = if (needsLabelMap) {
+            lRefs.groupBy(
+                keySelector = { AppKey(it.packageName, it.userId, it.preserveId) },
+                valueTransform = { it.label },
+            ).mapValues { (_, list) -> list.toSet() }
+        } else {
+            emptyMap()
+        }
         apps.asSequence()
             // 搜索同时匹配备注：用户「分不清应用」时，记得的往往是自己写过的那句说明
             .filter { p ->
                 packageRepo.getKeyPredicateNew(key = data.searchQuery)(p) ||
                     (data.searchQuery.isNotBlank() && noteMap[p.noteKey]?.contains(data.searchQuery, ignoreCase = true) == true)
             }
-            .filter(packageRepo.getShowSystemAppsPredicate(value = data.filters.showSystemApps))
-            .filter(packageRepo.getHasBackupsPredicate(value = data.filters.hasBackups, pkgUserSet = pSet))
-            .filter(packageRepo.getHasNoBackupsPredicate(value = data.filters.hasNoBackups, pkgUserSet = pSet))
-            .filter(packageRepo.getInstalledPredicate(value = data.filters.installedApps, pkgUserSet = pSet))
-            .filter(packageRepo.getNotInstalledPredicate(value = data.filters.notInstalledApps, pkgUserSet = pSet))
+            .filter { entity ->
+                val preset = data.filters.smartPreset
+                if (preset.enabled) {
+                    val appLabels = appLabelsByKey[AppKey(entity.packageName, entity.userId, entity.preserveId)].orEmpty()
+                    preset.matchesApp(
+                        opType = opType,
+                        isSystemApp = entity.isSystemApp,
+                        inPkgUserSet = entity.pkgUserKey in pSet,
+                        appLabels = appLabels,
+                    )
+                } else {
+                    packageRepo.getShowSystemAppsPredicate(value = data.filters.showSystemApps)(entity) &&
+                        packageRepo.getHasBackupsPredicate(value = data.filters.hasBackups, pkgUserSet = pSet)(entity) &&
+                        packageRepo.getHasNoBackupsPredicate(value = data.filters.hasNoBackups, pkgUserSet = pSet)(entity) &&
+                        packageRepo.getInstalledPredicate(value = data.filters.installedApps, pkgUserSet = pSet)(entity) &&
+                        packageRepo.getNotInstalledPredicate(value = data.filters.notInstalledApps, pkgUserSet = pSet)(entity) &&
+                        (lLabels.isEmpty() || appLabelsByKey[AppKey(entity.packageName, entity.userId, entity.preserveId)].orEmpty().any { it in lLabels })
+                }
+            }
             .filter(packageRepo.getUserIdPredicateNew(userId = data.userList.getOrNull(data.userIndex)?.id))
-            .filter { if (lLabels.isNotEmpty()) lRefs.find { ref -> it.packageName == ref.packageName && it.userId == ref.userId && it.preserveId == ref.preserveId } != null else true }
             .sortedBy { it.extraInfo.lastBackupTime }
             .sortedWith(packageRepo.getSortComparatorNew(sortIndex = data.sortIndex, sortType = data.sortType))
             .sortedByDescending { p -> p.extraInfo.activated }.toList()
@@ -499,6 +524,8 @@ class AppsRepo @Inject constructor(
         onProgress: suspend (cur: Int, max: Int, content: String) -> Unit,
     ) = appSyncMutex.withLock {
         val loadSystemApps = context.readLoadSystemApps().first()
+        val smartPreset = context.readSmartFilterPreset().first()
+        val shouldLoadSystemApps = loadSystemApps || smartPreset.needsSystemApps
         val settings = settingsDataRepo.settingsData.first()
         val pm = context.packageManager
         val userInfoList = rootService.getUsers()
@@ -544,7 +571,7 @@ class AppsRepo @Inject constructor(
                 val existing = existingMap[info.packageName]
                 if (existing == null) {
                     val isSystemApp = ((info.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM) != 0
-                    if (loadSystemApps || isSystemApp.not()) {
+                    if (shouldLoadSystemApps || isSystemApp.not()) {
                         toAdd.add(info)
                     }
                 } else {
@@ -632,7 +659,7 @@ class AppsRepo @Inject constructor(
         }
 
         clearActivatedOfRemovedUsers(userInfoList.map { it.id })
-        if (loadSystemApps.not()) clearActivatedSystemApps()
+        if (shouldLoadSystemApps.not()) clearActivatedSystemApps()
     }
 
     private fun initializeApp(settings: SettingsData, pm: PackageManager, userId: Int, info: android.content.pm.PackageInfo): PackageEntity {

@@ -631,4 +631,12 @@ Off by default. If your drive limits a single file to 4 GB, 2 GB is a safe choic
     <string name="system_data_call_log">Call log</string>
     <string name="system_data_sms">SMS / MMS</string>
     <string name="system_data_wifi">Wi-Fi networks</string>
+    <string name="smart_preset">Smart preset</string>
+    <string name="smart_preset_mode">Match mode</string>
+    <string name="smart_preset_mode_or">OR</string>
+    <string name="smart_preset_mode_and">AND</string>
+    <string name="smart_preset_user_apps">User</string>
+    <string name="smart_preset_system_apps">System</string>
+    <string name="smart_preset_has_backup">Has backup</string>
+    <string name="smart_preset_no_backup">No backup</string>
 </resources>

@@ -79,6 +79,7 @@ class ListActionsViewModel @Inject constructor(
                 selectedLabels = labels
                     .filter { label -> refs.any { it.label == label.label && AppKey(it.packageName, it.userId, it.preserveId) in selectedKeySet } }
                     .map { it.label },
+                smartPresetEnabled = listData.filters.smartPreset.enabled,
             )
         }
 
@@ -146,9 +147,11 @@ class ListActionsViewModel @Inject constructor(
             when (uiState.value) {
                 is Success.Apps -> {
                     val state = uiState.value.castTo<Success.Apps>()
-                    // 只有 BACKUP 侧需要跳过系统应用；RESTORE 记录本来就来自用户备份过的归档，
-                    // 一键恢复全选若仍排除系统应用，顶部计数会永远差一个（N-1/N）。
-                    val candidates = if (opType == OpType.BACKUP) state.appList.filter { it.isSystemApp.not() } else state.appList
+                    val candidates = if (opType == OpType.BACKUP && !state.smartPresetEnabled) {
+                        state.appList.filter { it.isSystemApp.not() }
+                    } else {
+                        state.appList
+                    }
                     appsRepo.selectAll(candidates.map { it.id })
                 }
 
@@ -349,6 +352,7 @@ sealed interface ListActionsUiState {
             val labels: List<LabelEntity>,
             val selectedKeys: List<AppKey>,
             val selectedLabels: List<String>,
+            val smartPresetEnabled: Boolean = false,
         ) : Success(opType, selected, total, isUpdating, defaultBackupAll)
 
         data class Files(

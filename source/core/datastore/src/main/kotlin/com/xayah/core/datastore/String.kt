@@ -6,6 +6,7 @@ import com.xayah.core.model.CloudSplitSize
 import com.xayah.core.model.CompressionType
 import com.xayah.core.model.KillAppOption
 import com.xayah.core.model.SelectionType
+import com.xayah.core.model.SmartFilterPreset
 import com.xayah.core.model.ThemeType
 import com.xayah.core.model.util.of
 import kotlinx.coroutines.flow.map
@@ -24,6 +25,7 @@ val KeyKillAppOption = stringPreferencesKey("kill_app_option")
 val KeyCloudSplitSize = stringPreferencesKey("cloud_split_size")
 val KeyLanguage = stringPreferencesKey("language")
 val KeyLastUpdateNotifyVersion = stringPreferencesKey("last_update_notify_version")
+val KeySmartFilterPreset = stringPreferencesKey("smart_filter_preset")
 
 
 // -----------------------------------------Read-----------------------------------------
@@ -37,6 +39,7 @@ fun Context.readKillAppOption() = readStoreString(key = KeyKillAppOption, defVal
 fun Context.readCloudSplitSize() = readStoreString(key = KeyCloudSplitSize, defValue = "").map { CloudSplitSize.of(it) }
 fun Context.readLanguage() = readStoreString(key = KeyLanguage, defValue = ConstantUtil.LANGUAGE_SYSTEM)
 fun Context.readLastUpdateNotifyVersion() = readStoreString(key = KeyLastUpdateNotifyVersion, defValue = "")
+fun Context.readSmartFilterPreset() = readStoreString(key = KeySmartFilterPreset, defValue = "").map { SmartFilterPreset.fromStorageString(it) }
 
 /**
  * The final path for saving the backup.
@@ -64,3 +67,4 @@ fun Context.readSortTypeApps() = readStoreString(key = KeySortTypeApps, defValue
 fun Context.readSortTypeFiles() = readStoreString(key = KeySortTypeFiles, defValue = "")
 suspend fun Context.saveSortTypeApps(value: String) = saveStoreString(key = KeySortTypeApps, value = value)
 suspend fun Context.saveSortTypeFiles(value: String) = saveStoreString(key = KeySortTypeFiles, value = value)
+suspend fun Context.saveSmartFilterPreset(value: SmartFilterPreset) = saveStoreString(key = KeySmartFilterPreset, value = value.toStorageString())

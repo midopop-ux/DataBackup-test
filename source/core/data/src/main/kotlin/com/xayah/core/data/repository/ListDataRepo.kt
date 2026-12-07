@@ -2,6 +2,7 @@ package com.xayah.core.data.repository
 
 import android.content.Context
 import com.xayah.core.datastore.readDefaultBackupAll
+import com.xayah.core.datastore.readSmartFilterPreset
 import com.xayah.core.datastore.readSortIndexApps
 import com.xayah.core.datastore.readSortIndexFiles
 import com.xayah.core.datastore.readSortTypeApps
@@ -14,6 +15,7 @@ import com.xayah.core.datastore.saveDefaultBackupAll
 import com.xayah.core.model.App
 import com.xayah.core.model.File
 import com.xayah.core.model.OpType
+import com.xayah.core.model.SmartFilterPreset
 import com.xayah.core.model.SortType
 import com.xayah.core.model.Target
 import com.xayah.core.model.UserInfo
@@ -141,7 +143,10 @@ class ListDataRepo @Inject constructor(
             if (::showDataItemsSheet.isInitialized) showDataItemsSheet.tryEmit(false)
             if (::filters.isInitialized) {
                 filters.tryEmit(
-                    filters.value.copy(showSystemApps = runBlocking { appsRepo.getLoadSystemApps() })
+                    filters.value.copy(
+                        showSystemApps = runBlocking { appsRepo.getLoadSystemApps() },
+                        smartPreset = runBlocking { context.readSmartFilterPreset().first() },
+                    )
                 )
             }
             if (::userIndex.isInitialized) userIndex.tryEmit(0)
@@ -182,11 +187,7 @@ class ListDataRepo @Inject constructor(
                     OpType.RESTORE -> combine(workRepo.isFullInitRunning(), workRepo.isLoadAppBackupsRunning()) { fInit, lAppBackups -> fInit || lAppBackups }
                 }
                 labels = MutableStateFlow(setOf())
-                // 同时订阅关联表：只 map 筛选条件的话，打完标签/移除标签后筛选结果不会刷新，
-                // 用户得手动切一次筛选才看得到更新（实测表现为「打了 5 个，列表还只显示 3 个」）。
-                labelAppRefs = combine(labels, labelsRepo.getAppRefsFlow()) { selected, all ->
-                    all.filter { it.label in selected }
-                }
+                labelAppRefs = labelsRepo.getAppRefsFlow()
 
                 showDataItemsSheet = MutableStateFlow(false)
                 filters = MutableStateFlow(
@@ -198,6 +199,7 @@ class ListDataRepo @Inject constructor(
                         hasNoBackups = true,
                         installedApps = true,
                         notInstalledApps = true,
+                        smartPreset = runBlocking { context.readSmartFilterPreset().first() },
                     )
                 )
                 userIndex = MutableStateFlow(0)
@@ -361,6 +363,7 @@ data class Filters(
     val hasNoBackups: Boolean,
     val installedApps: Boolean,
     val notInstalledApps: Boolean,
+    val smartPreset: SmartFilterPreset = SmartFilterPreset(),
 )
 
 sealed class ListData(

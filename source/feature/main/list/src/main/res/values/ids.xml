@@ -5,6 +5,14 @@
     <item name="select_files" type="string" />
     <item name="backed_up_files" type="string" />
     <item name="filters" type="string" />
+    <item name="smart_preset" type="string" />
+    <item name="smart_preset_mode" type="string" />
+    <item name="smart_preset_mode_or" type="string" />
+    <item name="smart_preset_mode_and" type="string" />
+    <item name="smart_preset_user_apps" type="string" />
+    <item name="smart_preset_system_apps" type="string" />
+    <item name="smart_preset_has_backup" type="string" />
+    <item name="smart_preset_no_backup" type="string" />
     <item name="load_system_apps" type="string" />
     <item name="sort" type="string" />
     <item name="select_all" type="string" />

@@ -1,5 +1,6 @@
 package com.xayah.feature.main.list
 
+import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -9,6 +10,7 @@ import com.xayah.core.data.repository.Filters
 import com.xayah.core.data.repository.LabelsRepo
 import com.xayah.core.data.repository.ListData
 import com.xayah.core.data.repository.ListDataRepo
+import com.xayah.core.datastore.saveSmartFilterPreset
 import com.xayah.core.hiddenapi.castTo
 import com.xayah.core.model.App
 import com.xayah.core.model.File
@@ -25,6 +27,7 @@ import com.xayah.core.util.launchOnDefault
 import com.xayah.feature.main.list.ListBottomSheetUiState.Loading
 import com.xayah.feature.main.list.ListBottomSheetUiState.Success
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -34,6 +37,7 @@ import javax.inject.Inject
 @HiltViewModel
 class ListBottomSheetViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
+    @ApplicationContext private val context: Context,
     private val listDataRepo: ListDataRepo,
     private val appsRepo: AppsRepo,
     cloudRepo: CloudRepository,
@@ -104,14 +108,18 @@ class ListBottomSheetViewModel @Inject constructor(
 
     fun setFilters(filters: Filters) {
         viewModelScope.launchOnDefault {
-            if (uiState.value is Success.Apps) {
-                val isShow = filters.showSystemApps
-                listDataRepo.setFilters { filters }
-                if (isShow.not()) {
-                    // 全局清理而非只清当前列表可见项：系统应用的勾选是跨用户空间的，
-                    // 只清可见项会在其它空间（如双开 999）留下看不见却照样被备份的幽灵勾选。
-                    appsRepo.clearActivatedSystemApps()
-                }
+            val currentState = uiState.value as? Success.Apps ?: return@launchOnDefault
+            val previousFilters = currentState.filters
+            if (filters.smartPreset != previousFilters.smartPreset) {
+                context.saveSmartFilterPreset(filters.smartPreset)
+            }
+            listDataRepo.setFilters { filters }
+            val prevNeedsSystem = previousFilters.showSystemApps || previousFilters.smartPreset.needsSystemApps
+            val nowNeedsSystem = filters.showSystemApps || filters.smartPreset.needsSystemApps
+            if (nowNeedsSystem && !prevNeedsSystem) {
+                runCatching { appsRepo.fastInitialize { _, _, _ -> } }
+            } else if (!nowNeedsSystem) {
+                appsRepo.clearActivatedSystemApps()
             }
         }
     }

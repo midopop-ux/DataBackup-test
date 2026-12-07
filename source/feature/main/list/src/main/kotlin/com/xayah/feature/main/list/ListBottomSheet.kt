@@ -1,5 +1,7 @@
 package com.xayah.feature.main.list
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -11,11 +13,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.UnfoldMore
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -33,9 +38,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -49,11 +56,14 @@ import com.xayah.core.datastore.saveListShowPackage
 import com.xayah.core.datastore.saveListShowVersion
 import com.xayah.core.datastore.saveListShowLabels
 import com.xayah.core.model.OpType
+import com.xayah.core.model.SmartFilterMode
+import com.xayah.core.model.SmartFilterPreset
 import com.xayah.core.model.SortType
 import com.xayah.core.model.database.CloudEntity
 import com.xayah.core.model.database.LabelEntity
 import com.xayah.core.model.database.PackageDataStates
 import com.xayah.core.model.database.PackageDataStates.Companion.setSelected
+import com.xayah.core.ui.component.BodyLargeText
 import com.xayah.core.ui.component.BottomButton
 import com.xayah.core.ui.component.CheckBox
 import com.xayah.core.ui.component.DataChips
@@ -63,6 +73,8 @@ import com.xayah.core.ui.component.SortDirectionRow
 import com.xayah.core.ui.component.Title
 import com.xayah.core.ui.component.TitleLargeText
 import com.xayah.core.ui.component.paddingHorizontal
+import com.xayah.core.ui.component.paddingStart
+import com.xayah.core.ui.component.paddingVertical
 import com.xayah.core.ui.theme.ThemedColorSchemeKeyTokens
 import com.xayah.core.ui.theme.value
 import com.xayah.core.ui.token.SizeTokens
@@ -227,10 +239,16 @@ private fun SourceChips(clouds: List<CloudEntity>, onChanged: (cloud: String, ba
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun LabelsFlow(labelEntities: List<LabelEntity>, labels: Set<String>, onClick: (String) -> Unit) {
+private fun LabelsFlow(
+    labelEntities: List<LabelEntity>,
+    labels: Set<String>,
+    enabled: Boolean = true,
+    onClick: (String) -> Unit,
+) {
     FlowRow(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.38f)
             .paddingHorizontal(SizeTokens.Level24),
         horizontalArrangement = Arrangement.spacedBy(SizeTokens.Level8),
         verticalArrangement = Arrangement.spacedBy(-SizeTokens.Level8)
@@ -238,6 +256,7 @@ private fun LabelsFlow(labelEntities: List<LabelEntity>, labels: Set<String>, on
         labelEntities.forEach { item ->
             val selected by remember(item.label, labels) { mutableStateOf(item.label in labels) }
             FilterChip(
+                enabled = enabled,
                 onClick = {
                     onClick(item.label)
                 },
@@ -255,6 +274,179 @@ private fun LabelsFlow(labelEntities: List<LabelEntity>, labels: Set<String>, on
                     null
                 },
             )
+        }
+    }
+}
+
+@Composable
+private fun FilterCheckBox(
+    checked: Boolean,
+    text: String,
+    enabled: Boolean = true,
+    onValueChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.38f)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                onValueChange = onValueChange,
+                role = Role.Checkbox,
+            )
+            .paddingHorizontal(SizeTokens.Level24)
+            .paddingVertical(SizeTokens.Level12),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
+        BodyLargeText(modifier = Modifier.paddingStart(SizeTokens.Level16), text = text)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SmartPresetPanel(
+    opType: OpType,
+    preset: SmartFilterPreset,
+    labelEntities: List<LabelEntity>,
+    onPresetChange: (SmartFilterPreset) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .paddingHorizontal(SizeTokens.Level24)
+            .background(
+                color = ThemedColorSchemeKeyTokens.SurfaceContainerHigh.value,
+                shape = RoundedCornerShape(SizeTokens.Level16),
+            )
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(SizeTokens.Level8),
+            verticalArrangement = Arrangement.spacedBy(-SizeTokens.Level8),
+        ) {
+            listOf(
+                SmartFilterMode.OR to stringResource(id = R.string.smart_preset_mode_or),
+                SmartFilterMode.AND to stringResource(id = R.string.smart_preset_mode_and),
+            ).forEach { (mode, text) ->
+                val selected = preset.mode == mode
+                FilterChip(
+                    onClick = { onPresetChange(preset.copy(mode = mode)) },
+                    label = { Text(text) },
+                    selected = selected,
+                    leadingIcon = if (selected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Filled.Done,
+                                contentDescription = null,
+                                modifier = Modifier.size(FilterChipDefaults.IconSize)
+                            )
+                        }
+                    } else null,
+                )
+            }
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(SizeTokens.Level8),
+            verticalArrangement = Arrangement.spacedBy(-SizeTokens.Level8),
+        ) {
+            listOf(
+                Triple(preset.includeUser, R.string.smart_preset_user_apps) { checked: Boolean ->
+                    preset.copy(includeUser = checked)
+                },
+                Triple(preset.includeSystem, R.string.smart_preset_system_apps) { checked: Boolean ->
+                    preset.copy(includeSystem = checked)
+                },
+            ).forEach { (selected, labelRes, update) ->
+                FilterChip(
+                    onClick = { onPresetChange(update(!selected)) },
+                    label = { Text(stringResource(id = labelRes)) },
+                    selected = selected,
+                    leadingIcon = if (selected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Filled.Done,
+                                contentDescription = null,
+                                modifier = Modifier.size(FilterChipDefaults.IconSize)
+                            )
+                        }
+                    } else null,
+                )
+            }
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(SizeTokens.Level8),
+            verticalArrangement = Arrangement.spacedBy(-SizeTokens.Level8),
+        ) {
+            val secondaryChips = when (opType) {
+                OpType.BACKUP -> listOf(
+                    Triple(preset.includeHasBackups, R.string.smart_preset_has_backup) { checked: Boolean ->
+                        preset.copy(includeHasBackups = checked)
+                    },
+                    Triple(preset.includeNoBackups, R.string.smart_preset_no_backup) { checked: Boolean ->
+                        preset.copy(includeNoBackups = checked)
+                    },
+                )
+
+                OpType.RESTORE -> listOf(
+                    Triple(preset.includeInstalled, R.string.installed) { checked: Boolean ->
+                        preset.copy(includeInstalled = checked)
+                    },
+                    Triple(preset.includeNotInstalled, R.string.not_installed) { checked: Boolean ->
+                        preset.copy(includeNotInstalled = checked)
+                    },
+                )
+            }
+            secondaryChips.forEach { (selected, labelRes, update) ->
+                FilterChip(
+                    onClick = { onPresetChange(update(!selected)) },
+                    label = { Text(stringResource(id = labelRes)) },
+                    selected = selected,
+                    leadingIcon = if (selected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Filled.Done,
+                                contentDescription = null,
+                                modifier = Modifier.size(FilterChipDefaults.IconSize)
+                            )
+                        }
+                    } else null,
+                )
+            }
+        }
+
+        if (labelEntities.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(SizeTokens.Level8),
+                verticalArrangement = Arrangement.spacedBy(-SizeTokens.Level8),
+            ) {
+                labelEntities.forEach { item ->
+                    val selected = item.label in preset.labels
+                    FilterChip(
+                        onClick = {
+                            val nextLabels = preset.labels.toMutableSet().apply {
+                                if (selected) remove(item.label) else add(item.label)
+                            }
+                            onPresetChange(preset.copy(labels = nextLabels))
+                        },
+                        label = { Text(item.label) },
+                        selected = selected,
+                        leadingIcon = if (selected) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Filled.Done,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(FilterChipDefaults.IconSize)
+                                )
+                            }
+                        } else null,
+                    )
+                }
+            }
         }
     }
 }
@@ -291,30 +483,59 @@ internal fun AppsFilterSheet(
                         setFilters(filters.copy(cloud = cloud, backupDir = backupDir))
                     }
                 }
-                CheckBox(checked = filters.showSystemApps, text = stringResource(id = R.string.load_system_apps), onValueChange = {
-                    scope.launch {
-                        if (filters.showSystemApps.not()) {
-                            WorkManagerInitializer.fastInitializeAndUpdateApps(context)
+                val smartEnabled = filters.smartPreset.enabled
+                FilterCheckBox(
+                    checked = smartEnabled,
+                    text = stringResource(id = R.string.smart_preset),
+                    onValueChange = { enabled ->
+                        setFilters(filters.copy(smartPreset = filters.smartPreset.copy(enabled = enabled)))
+                    },
+                )
+                AnimatedVisibility(visible = smartEnabled) {
+                    SmartPresetPanel(
+                        opType = opType,
+                        preset = filters.smartPreset,
+                        labelEntities = labelEntities,
+                        onPresetChange = { updated -> setFilters(filters.copy(smartPreset = updated)) },
+                    )
+                }
+                FilterCheckBox(
+                    checked = filters.showSystemApps,
+                    text = stringResource(id = R.string.load_system_apps),
+                    enabled = !smartEnabled,
+                    onValueChange = {
+                        if (smartEnabled) return@FilterCheckBox
+                        scope.launch {
+                            if (filters.showSystemApps.not()) {
+                                WorkManagerInitializer.fastInitializeAndUpdateApps(context)
+                            }
+                            context.saveLoadSystemApps(filters.showSystemApps.not())
+                            setFilters(filters.copy(showSystemApps = filters.showSystemApps.not()))
                         }
-                        context.saveLoadSystemApps(filters.showSystemApps.not())
-                        setFilters(filters.copy(showSystemApps = filters.showSystemApps.not()))
-                    }
-                })
+                    },
+                )
                 when (opType) {
                     OpType.BACKUP -> {
-                        CheckBox(checked = filters.hasBackups, text = stringResource(R.string.apps_which_have_backups), onValueChange = { setFilters(filters.copy(hasBackups = filters.hasBackups.not())) })
-                        CheckBox(checked = filters.hasNoBackups, text = stringResource(R.string.apps_which_have_no_backups), onValueChange = { setFilters(filters.copy(hasNoBackups = filters.hasNoBackups.not())) })
+                        FilterCheckBox(checked = filters.hasBackups, text = stringResource(R.string.apps_which_have_backups), enabled = !smartEnabled, onValueChange = { setFilters(filters.copy(hasBackups = filters.hasBackups.not())) })
+                        FilterCheckBox(checked = filters.hasNoBackups, text = stringResource(R.string.apps_which_have_no_backups), enabled = !smartEnabled, onValueChange = { setFilters(filters.copy(hasNoBackups = filters.hasNoBackups.not())) })
                     }
 
                     OpType.RESTORE -> {
-                        CheckBox(checked = filters.installedApps, text = stringResource(R.string.installed), onValueChange = { setFilters(filters.copy(installedApps = filters.installedApps.not())) })
-                        CheckBox(checked = filters.notInstalledApps, text = stringResource(R.string.not_installed), onValueChange = { setFilters(filters.copy(notInstalledApps = filters.notInstalledApps.not())) })
+                        FilterCheckBox(checked = filters.installedApps, text = stringResource(R.string.installed), enabled = !smartEnabled, onValueChange = { setFilters(filters.copy(installedApps = filters.installedApps.not())) })
+                        FilterCheckBox(checked = filters.notInstalledApps, text = stringResource(R.string.not_installed), enabled = !smartEnabled, onValueChange = { setFilters(filters.copy(notInstalledApps = filters.notInstalledApps.not())) })
                     }
                 }
 
                 if (labelEntities.isNotEmpty()) {
-                    Title(text = stringResource(id = R.string.labels))
-                    LabelsFlow(labelEntities = labelEntities, labels = labels, onClick = onClickLabel)
+                    Column(modifier = Modifier.alpha(if (smartEnabled) 0.38f else 1f)) {
+                        Title(text = stringResource(id = R.string.labels))
+                    }
+                    LabelsFlow(
+                        labelEntities = labelEntities,
+                        labels = labels,
+                        enabled = !smartEnabled,
+                        onClick = onClickLabel,
+                    )
                 }
 
                 // 显示偏好：只影响列表副标题，不参与筛选，所以不放进 filters

@@ -540,5 +540,13 @@
     <string name="schedule_failed">فشل النسخ الاحتياطي المجدول</string>
     <string name="schedule_never_ran">لم يُشغَّل بعد</string>
     <string name="nothing_to_backup">لم يُحدد شيء للنسخ الاحتياطي</string>
+    <string name="smart_preset">الإعداد الذكي (Smart preset)</string>
+    <string name="smart_preset_mode">وضع الربط</string>
+    <string name="smart_preset_mode_or">OR (أو)</string>
+    <string name="smart_preset_mode_and">AND (و)</string>
+    <string name="smart_preset_user_apps">المستخدم</string>
+    <string name="smart_preset_system_apps">النظام</string>
+    <string name="smart_preset_has_backup">له نسخة</string>
+    <string name="smart_preset_no_backup">بدون نسخة</string>
 
 </resources>
