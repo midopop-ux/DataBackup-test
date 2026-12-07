@@ -42,23 +42,19 @@ object WorkManagerInitializer {
     }
 
     /**
-     * Fully initialize, update apps
+     * Fully initialize and update apps in a single parallel diff/refresh pass.
      */
     fun fullInitializeAndUpdateApps(context: Context, regular: Boolean = false) {
         WorkManager.getInstance(context)
-            .beginUniqueWork(FULL_INIT_AND_UPDATE_APPS_WORK_NAME, ExistingWorkPolicy.KEEP, AppsInitWorker.buildRequest())
-            .then(AppsUpdateWorker.buildRequest(regular))
-            .enqueue()
+            .enqueueUniqueWork(FULL_INIT_AND_UPDATE_APPS_WORK_NAME, ExistingWorkPolicy.KEEP, AppsUpdateWorker.buildRequest(regular))
     }
 
     /**
-     * Initialize only newly installed apps or remove uninstalled apps and update newly installed apps
+     * Fast diff sync for added, removed, and updated apps in a single worker pass.
      */
     fun fastInitializeAndUpdateApps(context: Context) {
         WorkManager.getInstance(context)
-            .beginUniqueWork(FAST_INIT_AND_UPDATE_APPS_WORK_NAME, ExistingWorkPolicy.KEEP, AppsFastInitWorker.buildRequest())
-            .then(AppsFastUpdateWorker.buildRequest())
-            .enqueue()
+            .enqueueUniqueWork(FAST_INIT_AND_UPDATE_APPS_WORK_NAME, ExistingWorkPolicy.KEEP, AppsFastInitWorker.buildRequest())
     }
 
     fun fastInitializeAndUpdateFiles(context: Context) {

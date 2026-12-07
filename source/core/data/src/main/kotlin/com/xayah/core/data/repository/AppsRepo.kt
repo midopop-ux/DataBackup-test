@@ -66,6 +66,7 @@ import com.xayah.core.util.withLog
 import com.xayah.core.util.withMainContext
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -74,7 +75,13 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 
 data class BackupVersionInfo(
@@ -416,47 +423,14 @@ class AppsRepo @Inject constructor(
     }
 
     /**
-     * Initialize only newly installed apps or remove uninstalled apps.
-     *
-     * Faster than [fastInitialize] if there are too many newly installed apps.
+     * Synchronize installed apps across all Android users using a single batched Root IPC per user
+     * plus in-memory diffing and bounded multi-threaded label/icon extraction.
      */
-    suspend fun fullInitialize(onInit: suspend (cur: Int, max: Int, content: String) -> Unit) {
-        val loadSystemApps = context.readLoadSystemApps().first()
-        val settings = settingsDataRepo.settingsData.first()
-        val pm = context.packageManager
-        val userInfoList = rootService.getUsers()
-        for (userInfo in userInfoList) {
-            val userId = userInfo.id
-            val installedPackages = getInstalledPackages(userId)
-            val storedSet = appsDao.queryPkgSetByUserId(OpType.BACKUP, userId).toSet()
-
-            // Remove uninstalled apps
-            val outdatedPackages = storedSet.subtract(installedPackages.map { it.packageName }.toSet())
-            appsDao.deleteByPkgNames(opType = OpType.BACKUP, userId = userId, packageNames = outdatedPackages)
-
-            val apps = mutableListOf<PackageEntity>()
-            installedPackages.forEachIndexed { index, info ->
-                onInit(index, installedPackages.size, info.packageName)
-                if (storedSet.contains(info.packageName).not()) {
-                    val isSystemApp = ((info.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM) != 0
-                    if (loadSystemApps || isSystemApp.not()) {
-                        apps.add(initializeApp(settings, pm, userId, info))
-                    }
-                }
-            }
-            appsDao.upsert(apps)
-        }
-        clearActivatedOfRemovedUsers(userInfoList.map { it.id })
-        // 开关关着时，系统应用不应保留任何勾选（含其它用户空间里看不见的幽灵）
-        if (loadSystemApps.not()) clearActivatedSystemApps()
-    }
+    suspend fun fullInitialize(onInit: suspend (cur: Int, max: Int, content: String) -> Unit) =
+        syncInstalledApps(forceRefreshAll = false, onProgress = onInit)
 
     /**
-     * 清理「所属用户已被删除」的 BACKUP 记录勾选。
-     * fullInitialize/fastInitialize 只遍历**现存**用户，被摧毁的多开空间（如炼妖壶/壶中界）下的记录
-     * 永远不会被访问到，其 activated 会永久残留 —— 表现为：顶部计数多出看不见的已选项、
-     * 引导页体积 0.00 Bytes、该幽灵条目被纳入备份却必然失败，且因失败而永远清不掉勾选。
-     * userIds 为空 = 读取系统用户失败，必须跳过，否则会清掉全部勾选。
+     * Clean up selections belonging to removed Android user profiles.
      */
     private suspend fun clearActivatedOfRemovedUsers(userIds: List<Int>) {
         if (userIds.isEmpty()) return
@@ -464,10 +438,7 @@ class AppsRepo @Inject constructor(
     }
 
     /**
-     * 清理系统应用的勾选（全部用户空间）。
-     * 背景：一键备份的 activateAllForBackup 是全局全选，开关开着时会把双开空间（如 999）的系统应用
-     * 一并勾上；而关开关、点「全部不选」都只作用于当前列表可见项，那些看不见的勾选就永久残留 ——
-     * 表现为「明明只勾了 1 个应用，引导页却显示 2.16 GB、一堆系统应用图标」，且它们会被真实备份。
+     * Clear selections on system apps across all user profiles when system apps are hidden.
      */
     suspend fun clearActivatedSystemApps() = appsDao.clearActivatedSystemApps(
         opType = OpType.BACKUP,
@@ -475,39 +446,192 @@ class AppsRepo @Inject constructor(
     )
 
     /**
-     * Initialize only newly installed apps or remove uninstalled apps.
+     * Synchronize newly installed, removed, and updated apps in-place.
      */
-    suspend fun fastInitialize(onInit: suspend (cur: Int, max: Int, content: String) -> Unit) {
+    suspend fun fastInitialize(onInit: suspend (cur: Int, max: Int, content: String) -> Unit) =
+        syncInstalledApps(forceRefreshAll = false, onProgress = onInit)
+
+    private fun android.content.pm.PackageInfo.extractVersionCode(): Long =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            versionCode.toLong()
+        }
+
+    private fun hasIconOnDisk(packageName: String): Boolean =
+        File(pathUtil.getPackageIconPath(packageName, true)).isFile ||
+            File(pathUtil.getPackageIconPath(packageName, false)).isFile
+
+    private fun syncAppIcon(packageName: String, forceWrite: Boolean) {
+        if (!forceWrite && hasIconOnDisk(packageName)) return
+        runCatching {
+            val iconPath: String
+            val icon: Drawable?
+            val iconDrawable = runCatching { context.packageManager.getApplicationIcon(packageName) }
+                .getOrElse { AppCompatResources.getDrawable(context, android.R.drawable.sym_def_app_icon) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && iconDrawable is AdaptiveIconDrawable) {
+                iconPath = pathUtil.getPackageIconPath(packageName, true)
+                icon = LayerDrawable(arrayOf(iconDrawable.background, iconDrawable.foreground))
+            } else {
+                iconPath = pathUtil.getPackageIconPath(packageName, false)
+                icon = iconDrawable
+            }
+            if (icon != null) {
+                BaseUtil.writeIcon(icon = icon, dst = iconPath)
+            }
+        }.withLog()
+    }
+
+    private fun hasPackageMetadataChanged(existing: PackageEntity, installed: android.content.pm.PackageInfo): Boolean {
+        val appInfo = installed.applicationInfo
+        return existing.packageInfo.versionCode != installed.extractVersionCode() ||
+            existing.packageInfo.versionName != (installed.versionName ?: "") ||
+            existing.packageInfo.lastUpdateTime != installed.lastUpdateTime ||
+            existing.packageInfo.firstInstallTime != installed.firstInstallTime ||
+            existing.packageInfo.flags != (appInfo?.flags ?: 0) ||
+            existing.extraInfo.uid != (appInfo?.uid ?: -1) ||
+            existing.extraInfo.enabled != (appInfo?.enabled ?: false)
+    }
+
+    private suspend fun syncInstalledApps(
+        forceRefreshAll: Boolean,
+        onProgress: suspend (cur: Int, max: Int, content: String) -> Unit,
+    ) = appSyncMutex.withLock {
         val loadSystemApps = context.readLoadSystemApps().first()
         val settings = settingsDataRepo.settingsData.first()
         val pm = context.packageManager
         val userInfoList = rootService.getUsers()
-        for (userInfo in userInfoList) {
-            val userId = userInfo.id
-            val installedPackages = getInstalledPackages(userId).map { it.packageName }.toSet()
-            val storedSet = appsDao.queryPkgSetByUserId(OpType.BACKUP, userId).toSet()
+        BaseUtil.mkdirs(context.iconDir())
 
-            // Remove uninstalled apps
-            val outdatedPackages = storedSet.subtract(installedPackages)
-            appsDao.deleteByPkgNames(opType = OpType.BACKUP, userId = userId, packageNames = outdatedPackages)
+        data class UserSnapshot(
+            val userId: Int,
+            val installed: List<android.content.pm.PackageInfo>,
+            val existing: List<PackageEntity>,
+        )
 
-            // Add newly install apps
-            val apps = mutableListOf<PackageEntity>()
-            val missingPackages = installedPackages.subtract(storedSet)
-            missingPackages.forEachIndexed { index, pkg ->
-                onInit(index, missingPackages.size, pkg)
-                val info = rootService.getPackageInfoAsUser(pkg, 0, userId)
-                if (info != null) {
+        val snapshots = coroutineScope {
+            userInfoList.map { userInfo ->
+                async(Dispatchers.IO) {
+                    val userId = userInfo.id
+                    val installedDeferred = async { getInstalledPackages(userId) }
+                    val existingDeferred = async { appsDao.queryPkgEntitiesByUserId(OpType.BACKUP, userId) }
+                    UserSnapshot(userId, installedDeferred.await(), existingDeferred.await())
+                }
+            }.awaitAll()
+        }
+
+        val workerCount = Runtime.getRuntime().availableProcessors().coerceIn(4, 8)
+        val semaphore = Semaphore(workerCount)
+
+        for (snapshot in snapshots) {
+            val userId = snapshot.userId
+            val installedMap = snapshot.installed.associateBy { it.packageName }
+            val existingMap = snapshot.existing.associateBy { it.packageName }
+
+            val outdatedPackages = existingMap.keys.subtract(installedMap.keys)
+            if (outdatedPackages.isNotEmpty()) {
+                outdatedPackages.chunked(500).forEach { chunk ->
+                    appsDao.deleteByPkgNames(opType = OpType.BACKUP, userId = userId, packageNames = chunk.toSet())
+                }
+            }
+
+            val toAdd = mutableListOf<android.content.pm.PackageInfo>()
+            val toUpdate = mutableListOf<Pair<PackageEntity, android.content.pm.PackageInfo>>()
+            val unchangedForIconCheck = mutableListOf<android.content.pm.PackageInfo>()
+
+            installedMap.values.forEach { info ->
+                val existing = existingMap[info.packageName]
+                if (existing == null) {
                     val isSystemApp = ((info.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM) != 0
                     if (loadSystemApps || isSystemApp.not()) {
-                        apps.add(initializeApp(settings, pm, userId, info))
+                        toAdd.add(info)
+                    }
+                } else {
+                    val changed = forceRefreshAll ||
+                        existing.extraInfo.firstUpdated.not() ||
+                        hasPackageMetadataChanged(existing, info)
+                    if (changed) {
+                        toUpdate.add(existing to info)
+                    } else {
+                        unchangedForIconCheck.add(info)
                     }
                 }
             }
-            appsDao.upsert(apps)
+
+            val totalWork = toAdd.size + toUpdate.size
+            val progressCounter = AtomicInteger(0)
+
+            val (newEntities, updatedEntities) = coroutineScope {
+                val addDeferred = toAdd.map { info ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            val entity = initializeApp(settings, pm, userId, info).apply {
+                                extraInfo.firstUpdated = true
+                            }
+                            syncAppIcon(info.packageName, forceWrite = true)
+                            val done = progressCounter.incrementAndGet()
+                            if (totalWork > 0) onProgress(done, totalWork, info.packageName)
+                            entity
+                        }
+                    }
+                }
+
+                val updateDeferred = toUpdate.map { (existing, info) ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            val metadataChanged = hasPackageMetadataChanged(existing, info)
+                            val updated = PackageUpdateEntity(
+                                id = existing.id,
+                                packageInfo = existing.packageInfo.copy(
+                                    label = info.applicationInfo?.loadLabel(pm).toString(),
+                                    versionName = info.versionName ?: "",
+                                    versionCode = info.extractVersionCode(),
+                                    flags = info.applicationInfo?.flags ?: 0,
+                                    firstInstallTime = info.firstInstallTime,
+                                    lastUpdateTime = info.lastUpdateTime,
+                                ),
+                                extraInfo = existing.extraInfo.copy(
+                                    uid = info.applicationInfo?.uid ?: -1,
+                                    firstUpdated = true,
+                                    enabled = info.applicationInfo?.enabled ?: false,
+                                ),
+                                storageStats = existing.storageStats,
+                            )
+                            syncAppIcon(info.packageName, forceWrite = forceRefreshAll || metadataChanged)
+                            val done = progressCounter.incrementAndGet()
+                            if (totalWork > 0) onProgress(done, totalWork, info.packageName)
+                            updated
+                        }
+                    }
+                }
+
+                // Backfill missing icon files in parallel for unchanged apps without touching DB.
+                val iconHealJobs = unchangedForIconCheck
+                    .filter { hasIconOnDisk(it.packageName).not() }
+                    .map { info ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                syncAppIcon(info.packageName, forceWrite = false)
+                            }
+                        }
+                    }
+
+                val added = addDeferred.awaitAll()
+                val updated = updateDeferred.awaitAll()
+                iconHealJobs.awaitAll()
+                added to updated
+            }
+
+            if (newEntities.isNotEmpty()) {
+                appsDao.upsert(newEntities)
+            }
+            if (updatedEntities.isNotEmpty()) {
+                appsDao.update(updatedEntities)
+            }
         }
+
         clearActivatedOfRemovedUsers(userInfoList.map { it.id })
-        // 开关关着时，系统应用不应保留任何勾选（含其它用户空间里看不见的幽灵）
         if (loadSystemApps.not()) clearActivatedSystemApps()
     }
 
@@ -526,11 +650,7 @@ class AppsRepo @Inject constructor(
             packageInfo = PackageInfo(
                 info.applicationInfo?.loadLabel(pm).toString(),
                 versionName = info.versionName ?: "",
-                versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    info.longVersionCode
-                } else {
-                    info.versionCode.toLong()
-                },
+                versionCode = info.extractVersionCode(),
                 flags = info.applicationInfo?.flags ?: 0,
                 firstInstallTime = info.firstInstallTime,
                 lastUpdateTime = info.lastUpdateTime,
@@ -544,7 +664,7 @@ class AppsRepo @Inject constructor(
                 blocked = false,
                 activated = false,
                 firstUpdated = false,
-                enabled = true,
+                enabled = info.applicationInfo?.enabled ?: true,
             ),
             dataStates = PackageDataStates(),
             storageStats = PackageStorageStats(),
@@ -553,50 +673,17 @@ class AppsRepo @Inject constructor(
         )
     }
 
-    suspend fun fullUpdate(onUpdate: suspend (cur: Int, max: Int, content: String) -> Unit) {
-        val pm = context.packageManager
-        val userInfoList = rootService.getUsers()
-        BaseUtil.mkdirs(context.iconDir())
-        for (userInfo in userInfoList) {
-            val userId = userInfo.id
-            val userHandle = rootService.getUserHandle(userId)
-            val apps = appsDao.queryPkgEntitiesByUserId(OpType.BACKUP, userId)
-            val updateList = mutableListOf<PackageUpdateEntity>()
-            val idsToDelete = mutableListOf<Long>()
-
-            apps.forEachIndexed { index, pkg ->
-                onUpdate(index, apps.size, pkg.packageName)
-                val updateEntity = updateApp(pm, pkg, userId, userHandle, queryStats = false, queryKeystore = false, idsToDelete = idsToDelete)
-                if (updateEntity != null) {
-                    updateList.add(updateEntity)
-                }
-            }
-            appsDao.update(updateList)
-            idsToDelete.distinct().chunked(500).forEach { chunk ->
-                appsDao.deleteByIds(chunk)
-            }
-        }
-    }
+    suspend fun fullUpdate(onUpdate: suspend (cur: Int, max: Int, content: String) -> Unit) =
+        syncInstalledApps(forceRefreshAll = true, onProgress = onUpdate)
 
     suspend fun fastUpdate(onUpdate: suspend (cur: Int, max: Int, content: String) -> Unit) {
-        val pm = context.packageManager
-        val apps = appsDao.queryFirstUpdatedApps(opType = OpType.BACKUP, firstUpdated = false)
-        val updateList = mutableListOf<PackageUpdateEntity>()
-        val idsToDelete = mutableListOf<Long>()
-        BaseUtil.mkdirs(context.iconDir())
-        apps.forEachIndexed { index, pkg ->
-            onUpdate(index, apps.size, pkg.packageName)
-            val userId = pkg.userId
-            val userHandle = rootService.getUserHandle(userId)
-            val updateEntity = updateApp(pm, pkg, userId, userHandle, queryStats = false, queryKeystore = false, idsToDelete = idsToDelete)
-            if (updateEntity != null) {
-                updateList.add(updateEntity)
-            }
-        }
-        appsDao.update(updateList)
-        idsToDelete.distinct().chunked(500).forEach { chunk ->
-            appsDao.deleteByIds(chunk)
-        }
+        if (appsDao.queryFirstUpdatedApps(opType = OpType.BACKUP, firstUpdated = false).isEmpty()) return
+        syncInstalledApps(forceRefreshAll = false, onProgress = onUpdate)
+    }
+
+    companion object {
+        // Shared across Hilt-injected ViewModels and WorkManager workers to serialize DB diff commits.
+        private val appSyncMutex = Mutex()
     }
 
     suspend fun updateApp(pkg: PackageEntity, userId: Int, queryStats: Boolean = true) {

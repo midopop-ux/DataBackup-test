@@ -48,9 +48,12 @@ import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.io.path.pathString
 
 internal class RemoteRootServiceImpl(private val context: Context) : IRemoteRootService.Stub() {
+    private data class CachedPermissionInfo(val info: PermissionInfo?)
+
     private val lock = Any()
     private var systemContext: Context
     private var packageManager: PackageManager
@@ -69,25 +72,25 @@ internal class RemoteRootServiceImpl(private val context: Context) : IRemoteRoot
      * 生命周期与 root service 进程一致（每次 bind 重建），权限定义在运行期不会变化，
      * 因此不需要失效策略。
      */
-    private val permissionInfoCache = mutableMapOf<String, PermissionInfo?>()
-    private val permissionOpCache = mutableMapOf<String, Int>()
+    private val permissionInfoCache = ConcurrentHashMap<String, CachedPermissionInfo>()
+    private val permissionOpCache = ConcurrentHashMap<String, Int>()
 
     /**
-     * [SsaidUtil] 的构造会新建 HandlerThread 并把整个 ssaid 文件读进来解析，
-     * 原实现每次查询都 new 一个（线程不 quit、实例不复用），N 个应用就是 N 个线程 + N 次全文件解析。
-     * 这里按 userId 复用单例。
+     * [SsaidUtil] parses the user's ssaid XML on construction and hosts a HandlerThread;
+     * reuse a single instance per userId and synchronize accesses per user rather than globally.
      */
-    private val ssaidUtilCache = mutableMapOf<Int, SsaidUtil>()
+    private val ssaidUtilCache = ConcurrentHashMap<Int, SsaidUtil>()
 
-    private fun getCachedPermissionInfo(name: String): PermissionInfo? = when {
-        permissionInfoCache.containsKey(name) -> permissionInfoCache[name]
-        else -> runCatching { packageManager.getPermissionInfo(name, 0) }.getOrNull().also { permissionInfoCache[name] = it }
-    }
+    private fun getCachedPermissionInfo(name: String): PermissionInfo? =
+        permissionInfoCache.computeIfAbsent(name) {
+            CachedPermissionInfo(runCatching { packageManager.getPermissionInfo(name, 0) }.getOrNull())
+        }.info
 
     private fun getCachedOpCode(name: String): Int =
-        permissionOpCache[name] ?: AppOpsManagerHidden.permissionToOpCode(name).also { permissionOpCache[name] = it }
+        permissionOpCache.computeIfAbsent(name) { AppOpsManagerHidden.permissionToOpCode(name) }
 
-    private fun getSsaidUtil(userId: Int): SsaidUtil = ssaidUtilCache.getOrPut(userId) { SsaidUtil(userId) }
+    private fun getSsaidUtil(userId: Int): SsaidUtil =
+        ssaidUtilCache.computeIfAbsent(userId) { SsaidUtil(userId) }
 
     private fun getSystemContext(): Context = ActivityThread.systemMain().systemContext
 
@@ -157,16 +160,19 @@ internal class RemoteRootServiceImpl(private val context: Context) : IRemoteRoot
 
     private fun writeToParcel(block: (Parcel) -> Unit): ParcelFileDescriptor {
         val parcel = Parcel.obtain()
-        parcel.setDataPosition(0)
-        block(parcel)
-        val tmpFile = File.createTempFile("databackup-parcel-", ".tmp", context.cacheDir)
-        tmpFile.delete()
-        tmpFile.createNewFile()
-        tmpFile.writeBytes(parcel.marshall())
-        val pfd = ParcelFileDescriptor.open(tmpFile, ParcelFileDescriptor.MODE_READ_WRITE)
-        tmpFile.delete()
-        parcel.recycle()
-        return pfd
+        try {
+            parcel.setDataPosition(0)
+            block(parcel)
+            val tmpFile = File.createTempFile("databackup-parcel-", ".tmp", context.cacheDir)
+            try {
+                tmpFile.writeBytes(parcel.marshall())
+                return ParcelFileDescriptor.open(tmpFile, ParcelFileDescriptor.MODE_READ_WRITE)
+            } finally {
+                tmpFile.delete()
+            }
+        } finally {
+            parcel.recycle()
+        }
     }
 
     override fun readText(path: String): ParcelFileDescriptor = synchronized(lock) {
@@ -257,15 +263,14 @@ internal class RemoteRootServiceImpl(private val context: Context) : IRemoteRoot
      * AIDL limits transaction to 1M which means it may throw [android.os.TransactionTooLargeException]
      * when the package list is too large. So we just make it parcelable and write into tmp file to avoid that.
      */
-    override fun getInstalledPackagesAsUser(flags: Int, userId: Int): ParcelFileDescriptor = synchronized(lock) {
+    override fun getInstalledPackagesAsUser(flags: Int, userId: Int): ParcelFileDescriptor =
         writeToParcel { parcel ->
             val packages = packageManagerHidden.getInstalledPackagesAsUser(flags, userId)
             parcel.writeTypedList(packages)
         }
-    }
 
     override fun getPackageInfoAsUser(packageName: String, flags: Int, userId: Int): PackageInfo =
-        synchronized(lock) { packageManagerHidden.getPackageInfoAsUser(packageName, flags, userId) }
+        packageManagerHidden.getPackageInfoAsUser(packageName, flags, userId)
 
     override fun grantRuntimePermission(packageName: String, permName: String, user: UserHandle) {
         synchronized(lock) {
@@ -299,21 +304,17 @@ internal class RemoteRootServiceImpl(private val context: Context) : IRemoteRoot
         }.getOrElse { listOf() }
     }
 
-    override fun queryInstalled(packageName: String, userId: Int): Boolean = synchronized(lock) {
+    override fun queryInstalled(packageName: String, userId: Int): Boolean =
         tryWithBoolean {
             packageManagerHidden.getPackageInfoAsUser(packageName, 0, userId)
         }
-    }
 
-    override fun getPackageUid(packageName: String, userId: Int): Int = synchronized(lock) {
+    override fun getPackageUid(packageName: String, userId: Int): Int =
         runCatching {
             packageManagerHidden.getPackageInfoAsUser(packageName, 0, userId).applicationInfo!!.uid
         }.getOrElse { -1 }
-    }
 
-    override fun getUserHandle(userId: Int): UserHandle = synchronized(lock) {
-        UserHandleHidden.of(userId)
-    }
+    override fun getUserHandle(userId: Int): UserHandle = UserHandleHidden.of(userId)
 
     private fun queryStatsForPackageApi24(packageInfo: PackageInfo, user: UserHandle): StorageStatsParcelable {
         val userHandle: UserHandleHidden = user.castTo()
@@ -463,11 +464,14 @@ internal class RemoteRootServiceImpl(private val context: Context) : IRemoteRoot
         }
     }
 
-    override fun getPackageSsaidAsUser(packageName: String, uid: Int, userId: Int): String? =
-        synchronized(lock) { getSsaidUtil(userId).getSsaid(packageName, uid) }
+    override fun getPackageSsaidAsUser(packageName: String, uid: Int, userId: Int): String? {
+        val util = getSsaidUtil(userId)
+        return synchronized(util) { util.getSsaid(packageName, uid) }
+    }
 
     override fun setPackageSsaidAsUser(packageName: String, uid: Int, userId: Int, ssaid: String) {
-        synchronized(lock) { getSsaidUtil(userId).setSsaid(packageName, uid, ssaid) }
+        val util = getSsaidUtil(userId)
+        synchronized(util) { util.setSsaid(packageName, uid, ssaid) }
     }
 
     override fun randomizeGaid(): Boolean = synchronized(lock) {
@@ -522,7 +526,7 @@ internal class RemoteRootServiceImpl(private val context: Context) : IRemoteRoot
         packageManagerService.getApplicationEnabledSetting(packageName, userId)
     }
 
-    override fun getPermissions(packageInfo: PackageInfo): List<PackagePermission> = synchronized(lock) {
+    override fun getPermissions(packageInfo: PackageInfo): List<PackagePermission> {
         val permissions = mutableListOf<PackagePermission>()
         val uid = packageInfo.applicationInfo?.uid ?: -1
         val packageName = packageInfo.packageName
@@ -552,7 +556,7 @@ internal class RemoteRootServiceImpl(private val context: Context) : IRemoteRoot
                 }
             }
         }
-        permissions
+        return permissions
     }
 
     override fun setOpsMode(code: Int, uid: Int, packageName: String?, mode: Int) = synchronized(lock) {

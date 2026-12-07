@@ -54,6 +54,8 @@ internal class AppsUpdateWorker @AssistedInject constructor(
         val hasPassedOneDay = DateUtil.getNumberOfDaysPassed(appsUpdateTime, curTime) >= 1
         val throttler = ForegroundProgressThrottler()
         if (regular.not() || hasPassedOneDay) {
+            // Added, removed, and version-updated apps are already handled on startup by AppsInitWorker.
+            // Daily or manual fullUpdate refreshes all labels and missing/updated icons across profiles.
             settingsDataRepo.setAppsUpdateTime(curTime)
             appsRepo.fullUpdate { cur, max, content ->
                 // 逐包刷新前台通知会把主线程占满（实测 47 个应用 291 次 notify 全在主线程），这里限速，最后一条必发

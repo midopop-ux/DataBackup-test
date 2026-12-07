@@ -5,6 +5,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.NavHostController
+import com.xayah.core.data.repository.AppsRepo
 import com.xayah.core.data.repository.ListData
 import com.xayah.core.data.repository.ListDataRepo
 import com.xayah.core.hiddenapi.castTo
@@ -33,6 +34,7 @@ class ListViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     savedStateHandle: SavedStateHandle,
     private val listDataRepo: ListDataRepo,
+    private val appsRepo: AppsRepo,
 ) : ViewModel() {
     private val target: Target = Target.valueOf(savedStateHandle.get<String>(MainRoutes.ARG_TARGET)!!.decodeURL().trim())
     private val opType: OpType = OpType.of(savedStateHandle.get<String>(MainRoutes.ARG_OP_TYPE)?.decodeURL()?.trim())
@@ -80,20 +82,23 @@ class ListViewModel @Inject constructor(
 
     fun onResume() {
         viewModelScope.launchOnDefault {
-            // Scan once automatically only when the current source has zero DB records;
-            // skip periodic auto-refresh on resume once populated to avoid UI lag and counter flicker.
             val currentState = uiState.value as? Success
-            if (initialEmptyScanTriggered.not() && currentState?.isUpdating != true && listDataRepo.isCurrentListEmpty()) {
-                initialEmptyScanTriggered = true
-                when (target) {
-                    Target.Apps -> when (opType) {
-                        OpType.BACKUP -> WorkManagerInitializer.fastInitializeAndUpdateApps(context)
-                        OpType.RESTORE -> WorkManagerInitializer.loadAppBackups(context, cloudName, backupDir)
-                    }
+            when {
+                target == Target.Apps && opType == OpType.BACKUP -> {
+                    // Run in-memory multi-threaded root diff sync directly so newly installed,
+                    // removed, or updated apps (and backup status dots) appear immediately.
+                    runCatching { appsRepo.fastInitialize { _, _, _ -> } }
+                }
 
-                    Target.Files -> when (opType) {
-                        OpType.BACKUP -> WorkManagerInitializer.fastInitializeAndUpdateFiles(context)
-                        OpType.RESTORE -> WorkManagerInitializer.loadFileBackups(context, cloudName, backupDir)
+                initialEmptyScanTriggered.not() && currentState?.isUpdating != true && listDataRepo.isCurrentListEmpty() -> {
+                    // Scan once automatically for RESTORE / Files only when the current source has zero DB records.
+                    initialEmptyScanTriggered = true
+                    when (target) {
+                        Target.Apps -> WorkManagerInitializer.loadAppBackups(context, cloudName, backupDir)
+                        Target.Files -> when (opType) {
+                            OpType.BACKUP -> WorkManagerInitializer.fastInitializeAndUpdateFiles(context)
+                            OpType.RESTORE -> WorkManagerInitializer.loadFileBackups(context, cloudName, backupDir)
+                        }
                     }
                 }
             }
