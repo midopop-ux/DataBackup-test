@@ -492,7 +492,7 @@ class AppsRepo @Inject constructor(
         File(pathUtil.getPackageIconPath(packageName, true)).isFile ||
             File(pathUtil.getPackageIconPath(packageName, false)).isFile
 
-    private fun syncAppIcon(packageName: String, forceWrite: Boolean) {
+    private suspend fun syncAppIcon(packageName: String, forceWrite: Boolean) {
         if (!forceWrite && hasIconOnDisk(packageName)) return
         runCatching {
             val iconPath: String
@@ -523,6 +523,12 @@ class AppsRepo @Inject constructor(
             existing.extraInfo.enabled != (appInfo?.enabled ?: false)
     }
 
+    private data class UserSnapshot(
+        val userId: Int,
+        val installed: List<android.content.pm.PackageInfo>,
+        val existing: List<PackageEntity>,
+    )
+
     private suspend fun syncInstalledApps(
         forceRefreshAll: Boolean,
         onProgress: suspend (cur: Int, max: Int, content: String) -> Unit,
@@ -534,12 +540,6 @@ class AppsRepo @Inject constructor(
         val pm = context.packageManager
         val userInfoList = rootService.getUsers()
         BaseUtil.mkdirs(context.iconDir())
-
-        data class UserSnapshot(
-            val userId: Int,
-            val installed: List<android.content.pm.PackageInfo>,
-            val existing: List<PackageEntity>,
-        )
 
         val snapshots = coroutineScope {
             userInfoList.map { userInfo ->

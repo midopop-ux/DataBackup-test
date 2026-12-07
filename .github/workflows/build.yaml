@@ -49,15 +49,6 @@ jobs:
           validate-wrappers: true
           cache-read-only: false
 
-      - name: Cache Android SDK extras (NDK 29 / API 37 / CMake)
-        uses: actions/cache@v4
-        with:
-          path: |
-            /usr/local/lib/android/sdk/ndk/29.0.14206865
-            /usr/local/lib/android/sdk/platforms/android-37
-            /usr/local/lib/android/sdk/cmake/3.22.1
-          key: android-sdk-ndk29-api37-cmake322-${{ runner.os }}
-
       - name: Setup gradlew
         run: chmod +x gradlew
 
