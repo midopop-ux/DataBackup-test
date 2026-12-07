@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
@@ -50,6 +52,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xayah.core.datastore.readListShowPackage
 import com.xayah.core.datastore.readListShowVersion
 import com.xayah.core.datastore.readListShowLabels
+import com.xayah.core.model.BackupVersionStatus
 import com.xayah.core.model.OpType
 import com.xayah.core.model.Target
 import com.xayah.core.model.database.PackageEntity
@@ -127,6 +130,7 @@ fun LazyListScope.listItems(
                         preserveId = item.preserveId,
                         preserveIndex = item.preserveIndex,
                         lastBackupTime = item.lastBackupTime,
+                        backupVersionStatus = item.backupVersionStatus,
                         flag = item.selectionFlag,
                         selected = item.selected,
                         onClick = {
@@ -180,6 +184,7 @@ fun AppItem(
     preserveId: Long,
     preserveIndex: Int,
     lastBackupTime: Long,
+    backupVersionStatus: BackupVersionStatus = BackupVersionStatus.NONE,
     flag: Int,
     selected: Boolean,
     onChangeFlag: (Long, Int) -> Unit,
@@ -226,9 +231,13 @@ fun AppItem(
                         maxLines = 1,
                     )
                 }
-                // 标签：紧凑胶囊 chip，靠背景色块与上面的灰色副文本拉开层级。
-                if (showLabels && tags.isNotEmpty()) {
-                    LabelChips(tags = tags)
+                val visibleTags = if (showLabels) tags else emptyList()
+                val visibleBackupStatus = if (opType == OpType.BACKUP) backupVersionStatus else BackupVersionStatus.NONE
+                if (visibleTags.isNotEmpty() || visibleBackupStatus != BackupVersionStatus.NONE) {
+                    LabelAndBackupStatusRow(
+                        tags = visibleTags,
+                        backupVersionStatus = visibleBackupStatus,
+                    )
                 }
                 if (note.isNotEmpty()) {
                     BodyMediumText(text = note, color = ThemedColorSchemeKeyTokens.BluePrimary.value, maxLines = 1)
@@ -276,21 +285,24 @@ fun AppItem(
 
 private const val MAX_VISIBLE_LABELS = 3
 private val LABEL_CHIP_MAX_WIDTH = 96.dp
+private val BackupStatusSameColor = Color(0xFF4CAF50)
+private val BackupStatusOlderColor = Color(0xFFF44336)
+private val BackupStatusNewerColor = Color(0xFFFFC107)
 
 /**
- * 列表里的标签：单行紧凑胶囊，最多 [MAX_VISIBLE_LABELS] 个标签 + 1 个 `+N` 角标。
- *
- * 每个 chip 用 `weight(1f, fill = false)` 平分宽度约束：窄屏下也不会把最后一个 `+N`
- * 挤成 0 宽（普通 Row 会按剩余宽度逐个压缩，超出的子项直接消失）；`fill = false`
- * 保证短标签不被拉伸，行高恒定、不换行。
+ * Displays label chips (up to [MAX_VISIBLE_LABELS] + overflow badge) alongside the backup
+ * version status dot for the app item.
  */
 @Composable
-private fun LabelChips(tags: List<String>) {
+private fun LabelAndBackupStatusRow(
+    tags: List<String>,
+    backupVersionStatus: BackupVersionStatus,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(top = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         tags.take(MAX_VISIBLE_LABELS).forEach { tag ->
@@ -305,6 +317,19 @@ private fun LabelChips(tags: List<String>) {
                 text = "+${tags.size - MAX_VISIBLE_LABELS}",
                 highlighted = false,
                 modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+        val dotColor = when (backupVersionStatus) {
+            BackupVersionStatus.SAME -> BackupStatusSameColor
+            BackupVersionStatus.OLDER -> BackupStatusOlderColor
+            BackupVersionStatus.NEWER -> BackupStatusNewerColor
+            BackupVersionStatus.NONE -> null
+        }
+        if (dotColor != null) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .background(color = dotColor, shape = CircleShape)
             )
         }
     }

@@ -11,6 +11,7 @@ import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.xayah.core.model.App
+import com.xayah.core.model.BackupVersionStatus
 import com.xayah.core.model.CompressionType
 import com.xayah.core.model.DataState
 import com.xayah.core.model.DataType
@@ -319,7 +320,11 @@ data class PackageEntity(
 }
 
 
-fun PackageEntity.asExternalModel(preserveIndex: Int = 0, note: String = "") = App(
+fun PackageEntity.asExternalModel(
+    preserveIndex: Int = 0,
+    note: String = "",
+    backupVersionStatus: BackupVersionStatus = BackupVersionStatus.NONE,
+) = App(
     id = id,
     packageName = packageName,
     label = packageInfo.label,
@@ -333,6 +338,7 @@ fun PackageEntity.asExternalModel(preserveIndex: Int = 0, note: String = "") = A
     selectionFlag = selectionFlag,
     selected = extraInfo.activated,
     note = note,
+    backupVersionStatus = backupVersionStatus,
 )
 
 // Part update entity

@@ -25,6 +25,7 @@ import com.xayah.core.datastore.readLoadedIconMD5
 import com.xayah.core.datastore.saveLoadedIconMD5
 import com.xayah.core.hiddenapi.castTo
 import com.xayah.core.model.App
+import com.xayah.core.model.BackupVersionStatus
 import com.xayah.core.model.CompressionType
 import com.xayah.core.model.util.resolveArchive
 import com.xayah.core.model.DataState
@@ -33,6 +34,7 @@ import com.xayah.core.model.DefaultPreserveId
 import com.xayah.core.model.OpType
 import com.xayah.core.model.SettingsData
 import com.xayah.core.model.UserInfo
+import com.xayah.core.model.resolveBackupVersionStatus
 import com.xayah.core.model.database.LabelAppCrossRefEntity
 import com.xayah.core.model.database.preserveArchiveRelativeDir
 import com.xayah.core.model.database.PackageDataStates
@@ -75,6 +77,16 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
+data class BackupVersionInfo(
+    val versionCode: Long,
+    val versionName: String,
+)
+
+data class BackupLookup(
+    val pkgUserSet: Set<String> = emptySet(),
+    val backupVersions: Map<String, BackupVersionInfo> = emptyMap(),
+)
+
 class AppsRepo @Inject constructor(
     @ApplicationContext private val context: Context,
     @Dispatcher(Default) private val defaultDispatcher: CoroutineDispatcher,
@@ -86,12 +98,43 @@ class AppsRepo @Inject constructor(
     private val pathUtil: PathUtil,
     private val cloudRepo: CloudRepository
 ) {
-    fun getBackups(filters: Flow<Filters>): Flow<Set<String>> = combine(
+    private fun selectRepresentativeBackup(entities: List<PackageEntity>): PackageEntity? {
+        if (entities.isEmpty()) return null
+        val candidates = entities.filter { it.preserveId == 0L }.ifEmpty { entities }
+        return candidates.maxWithOrNull(
+            compareBy<PackageEntity> {
+                it.extraInfo.lastBackupTime.takeIf { t -> t != 0L }
+                    ?: DateUtil.parsePreserveTimestampToMillis(it.preserveId)
+            }.thenBy {
+                DateUtil.parsePreserveTimestampToMillis(it.preserveId)
+            }.thenBy {
+                it.packageInfo.versionCode
+            }
+        )
+    }
+
+    fun getBackupLookup(filters: Flow<Filters>): Flow<BackupLookup> = combine(
         filters,
         appsDao.queryPackagesFlow(opType = OpType.RESTORE).flowOn(defaultDispatcher),
     ) { f, p ->
-        p.filter { it.indexInfo.cloud == f.cloud && it.indexInfo.backupDir == f.backupDir }.map { it.pkgUserKey }.toSet()
-    }
+        val versionMap = p
+            .asSequence()
+            .filter { it.indexInfo.cloud == f.cloud && it.indexInfo.backupDir == f.backupDir }
+            .groupBy { it.pkgUserKey }
+            .mapNotNull { (key, group) ->
+                selectRepresentativeBackup(group)?.let { rep ->
+                    key to BackupVersionInfo(
+                        versionCode = rep.packageInfo.versionCode,
+                        versionName = rep.packageInfo.versionName,
+                    )
+                }
+            }
+            .toMap()
+        BackupLookup(pkgUserSet = versionMap.keys, backupVersions = versionMap)
+    }.flowOn(defaultDispatcher)
+
+    fun getBackups(filters: Flow<Filters>): Flow<Set<String>> =
+        getBackupLookup(filters).map { it.pkgUserSet }
 
     /** 全库已选（与顶部计数同口径），供批量操作使用，不随列表筛选变化。 */
     fun getActivatedAppsFlow(opType: OpType): Flow<List<PackageEntity>> =
@@ -118,14 +161,14 @@ class AppsRepo @Inject constructor(
     fun getApps(
         opType: OpType,
         listData: Flow<ListData>,
-        pkgUserSet: Flow<Set<String>>,
+        backupLookup: Flow<BackupLookup>,
         refs: Flow<List<LabelAppCrossRefEntity>>,
         labels: Flow<Set<String>>,
         cloudName: String,
         backupDir: String
     ): Flow<List<App>> = combine(
         listData,
-        pkgUserSet,
+        backupLookup,
         refs,
         labels,
         when (opType) {
@@ -133,7 +176,8 @@ class AppsRepo @Inject constructor(
             OpType.RESTORE -> appsDao.queryPackagesFlow(opType = opType, cloud = cloudName, backupDir = backupDir)
             // 备注并入应用流：Kotlin 的 combine 最多接受 5 个流，这里不能直接再加一个参数
         }.combine(appNoteDao.queryAllFlow()) { apps, notes -> apps to notes },
-    ) { lData, pSet, lRefs, lLabels, appsWithNotes ->
+    ) { lData, lookup, lRefs, lLabels, appsWithNotes ->
+        val pSet = lookup.pkgUserSet
         val data = lData.castTo<ListData.Apps>()
         val apps = appsWithNotes.first
         // 备注按「记录」匹配（含 preserveId 与存储位置）：每个备份版本各写各的
@@ -170,7 +214,24 @@ class AppsRepo @Inject constructor(
                             .mapIndexed { index, entity -> entity.id to (index + 1) }
                     }
                     .toMap()
-                list.map { it.asExternalModel(preserveIndex = indexMap[it.id] ?: 0, note = noteMap[it.noteKey].orEmpty()) }
+                list.map { entity ->
+                    val status = if (opType == OpType.BACKUP) {
+                        val backupInfo = lookup.backupVersions[entity.pkgUserKey]
+                        resolveBackupVersionStatus(
+                            installedVersionCode = entity.packageInfo.versionCode,
+                            installedVersionName = entity.packageInfo.versionName,
+                            backupVersionCode = backupInfo?.versionCode,
+                            backupVersionName = backupInfo?.versionName,
+                        )
+                    } else {
+                        BackupVersionStatus.NONE
+                    }
+                    entity.asExternalModel(
+                        preserveIndex = indexMap[entity.id] ?: 0,
+                        note = noteMap[entity.noteKey].orEmpty(),
+                        backupVersionStatus = status,
+                    )
+                }
             }
     }.flowOn(defaultDispatcher)
 

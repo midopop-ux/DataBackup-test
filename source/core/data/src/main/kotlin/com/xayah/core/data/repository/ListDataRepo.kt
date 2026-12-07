@@ -112,7 +112,7 @@ class ListDataRepo @Inject constructor(
     private lateinit var userList: Flow<List<UserInfo>>
     private lateinit var userMap: Flow<Map<Int, Long>>
     private lateinit var appList: Flow<List<App>>
-    private lateinit var pkgUserSet: Flow<Set<String>> // "${pkgName}-${userId}"
+    private lateinit var backupLookup: Flow<BackupLookup>
     private lateinit var labelAppRefs: Flow<List<LabelAppCrossRefEntity>> // Labels filtered app refs
 
     // Files
@@ -205,16 +205,19 @@ class ListDataRepo @Inject constructor(
                 userMap = usersRepo.getUsersMap(opType, cloudName, backupDir)
 
                 listData = getAppListData()
-                pkgUserSet = when (opType) {
-                    OpType.BACKUP -> {
-                        appsRepo.getBackups(filters)
-                    }
-
-                    OpType.RESTORE -> {
-                        appsRepo.getInstalledApps(userList)
-                    }
+                backupLookup = when (opType) {
+                    OpType.BACKUP -> appsRepo.getBackupLookup(filters)
+                    OpType.RESTORE -> appsRepo.getInstalledApps(userList).map { BackupLookup(pkgUserSet = it) }
                 }
-                appList = appsRepo.getApps(opType = opType, listData = listData, pkgUserSet = pkgUserSet, refs = labelAppRefs, labels = labels, cloudName = cloudName, backupDir = backupDir)
+                appList = appsRepo.getApps(
+                    opType = opType,
+                    listData = listData,
+                    backupLookup = backupLookup,
+                    refs = labelAppRefs,
+                    labels = labels,
+                    cloudName = cloudName,
+                    backupDir = backupDir,
+                )
             }
 
             Target.Files -> {
